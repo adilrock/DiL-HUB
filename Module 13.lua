@@ -7,7 +7,7 @@ local track = F.TrackConn or function(c) return c end
 
 if not UI.gui or not UI.gui.Parent then return end
 
-S.inspectSourceMode = S.inspectSourceMode or "ESC"
+S.inspectSourceMode = nil
 if S.inspectMinimized == nil then S.inspectMinimized = false end
 
 if UI.inspectWindow then
@@ -16,7 +16,8 @@ if UI.inspectWindow then
     UI.inspectScale = nil
 end
 
-local initFloatingScale = (F.getFloatingScale and F.getFloatingScale()) or math.min((UI.uiScale and UI.uiScale.Scale) or 1.0, 1.0)
+local initFloatingScale = (F.getFloatingScale and F.getFloatingScale())
+    or math.min((UI.uiScale and UI.uiScale.Scale) or 1.0, 1.0)
 
 local MIN_INSPECT_W, MIN_INSPECT_H = 340, 275
 local MAX_INSPECT_W, MAX_INSPECT_H = 650, 520
@@ -25,7 +26,7 @@ local currentInspectW, currentInspectH = MIN_INSPECT_W, MIN_INSPECT_H
 local inspectWindow = Instance.new("Frame", UI.gui)
 inspectWindow.Name = F.randomString(10)
 inspectWindow.AnchorPoint = Vector2.new(0, 0)
-inspectWindow.Size = S.inspectMinimized and UDim2.new(0, 175, 0, 30) or UDim2.new(0, MIN_INSPECT_W, 0, MIN_INSPECT_H)
+inspectWindow.Size = S.inspectMinimized and UDim2.new(0, 185, 0, 30) or UDim2.new(0, MIN_INSPECT_W, 0, MIN_INSPECT_H)
 inspectWindow.Position = UDim2.new(0.5, 150, 0.5, -130)
 inspectWindow.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 inspectWindow.BackgroundTransparency = 0.22
@@ -62,7 +63,7 @@ inspectAvatarIcon.BackgroundTransparency = 0.2
 Instance.new("UICorner", inspectAvatarIcon).CornerRadius = UDim.new(1, 0)
 
 local inspectTitleLbl = Instance.new("TextLabel", inspectTopBar)
-inspectTitleLbl.Size = UDim2.new(1, -166, 1, 0)
+inspectTitleLbl.Size = UDim2.new(1, -172, 1, 0)
 inspectTitleLbl.Position = UDim2.new(0, 32, 0, 0)
 inspectTitleLbl.Text = "👕 INSPECT"
 inspectTitleLbl.TextColor3 = THEME.TEXT
@@ -73,8 +74,8 @@ inspectTitleLbl.TextTruncate = Enum.TextTruncate.AtEnd
 inspectTitleLbl.BackgroundTransparency = 1
 
 local nativeEscInspectBtn = Instance.new("TextButton", inspectTopBar)
-nativeEscInspectBtn.Size = UDim2.new(0, 60, 0, 22)
-nativeEscInspectBtn.Position = UDim2.new(1, -132, 0.5, -11)
+nativeEscInspectBtn.Size = UDim2.new(0, 64, 0, 22)
+nativeEscInspectBtn.Position = UDim2.new(1, -134, 0.5, -11)
 nativeEscInspectBtn.Text = "🔍 ESC UI"
 nativeEscInspectBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 225)
 nativeEscInspectBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -113,8 +114,8 @@ inspectSubBar.Visible = not S.inspectMinimized
 Instance.new("UICorner", inspectSubBar).CornerRadius = UDim.new(0, 6)
 
 local totalOutfitPriceLbl = Instance.new("TextLabel", inspectSubBar)
-totalOutfitPriceLbl.Size = UDim2.new(1, -108, 1, 0)
-totalOutfitPriceLbl.Position = UDim2.new(0, 7, 0, 0)
+totalOutfitPriceLbl.Size = UDim2.new(1, -88, 1, 0)
+totalOutfitPriceLbl.Position = UDim2.new(0, 8, 0, 0)
 totalOutfitPriceLbl.Text = "💰 Total : R$ 0 Robux"
 totalOutfitPriceLbl.TextColor3 = THEME.SECONDARY
 totalOutfitPriceLbl.Font = Enum.Font.GothamBold
@@ -123,15 +124,16 @@ totalOutfitPriceLbl.TextXAlignment = Enum.TextXAlignment.Left
 totalOutfitPriceLbl.TextTruncate = Enum.TextTruncate.AtEnd
 totalOutfitPriceLbl.BackgroundTransparency = 1
 
-local sourceModeBtn = Instance.new("TextButton", inspectSubBar)
-sourceModeBtn.Size = UDim2.new(0, 96, 0, 18)
-sourceModeBtn.Position = UDim2.new(1, -99, 0.5, -9)
-sourceModeBtn.Text = (S.inspectSourceMode == "CHAR") and "🧍 Mode: Char" or "🎯 Mode: ESC"
-sourceModeBtn.BackgroundColor3 = (S.inspectSourceMode == "CHAR") and THEME.WARNING or THEME.PRIMARY
-sourceModeBtn.TextColor3 = Color3.new(1, 1, 1)
-sourceModeBtn.Font = Enum.Font.GothamBold
-sourceModeBtn.TextSize = 8
-Instance.new("UICorner", sourceModeBtn).CornerRadius = UDim.new(0, 5)
+local itemCountLbl = Instance.new("TextLabel", inspectSubBar)
+itemCountLbl.Size = UDim2.new(0, 68, 1, 0)
+itemCountLbl.Position = UDim2.new(1, -76, 0, 0)
+itemCountLbl.Text = ""
+itemCountLbl.TextColor3 = THEME.CYAN_TEXT
+itemCountLbl.Font = Enum.Font.GothamBold
+itemCountLbl.TextSize = 8
+itemCountLbl.TextXAlignment = Enum.TextXAlignment.Right
+itemCountLbl.TextTruncate = Enum.TextTruncate.AtEnd
+itemCountLbl.BackgroundTransparency = 1
 
 local inspectScroll = Instance.new("ScrollingFrame", inspectWindow)
 inspectScroll.Name = F.randomString(8)
@@ -189,9 +191,7 @@ local function animateInspectWindowSize(targetSize, onDone)
     if ok and tw then
         activeInspectSizeTw = tw
         tw.Completed:Connect(function()
-            if activeInspectSizeTw == tw then
-                activeInspectSizeTw = nil
-            end
+            if activeInspectSizeTw == tw then activeInspectSizeTw = nil end
             if onDone then pcall(onDone) end
         end)
         tw:Play()
@@ -223,7 +223,8 @@ end)
 
 track(Svc.UIS.InputChanged:Connect(function(input)
     if not activeInspectResizeInput then return end
-    local isSame = (input == activeInspectResizeInput) or (activeInspectResizeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+    local isSame = (input == activeInspectResizeInput)
+        or (activeInspectResizeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
     if not isSame then return end
 
     local delta = input.Position - inspectResizeStartPos
@@ -250,8 +251,8 @@ local function setInspectMinimizedState(minimized, instant)
         closeInspectBtn.Position = UDim2.new(1, -30, 0.5, -11)
         minInspectBtn.Text = "+"
         inspectTitleLbl.Size = UDim2.new(1, -98, 1, 0)
-        inspectTitleLbl.Text = "Inspect"
-        local minTarget = UDim2.new(0, 175, 0, 30)
+        inspectTitleLbl.Text = S.inspectedPlayer and S.inspectedPlayer.DisplayName or "Inspect"
+        local minTarget = UDim2.new(0, 185, 0, 30)
         if instant then
             cancelInspectSizeTween()
             inspectWindow.Size = minTarget
@@ -265,8 +266,10 @@ local function setInspectMinimizedState(minimized, instant)
         minInspectBtn.Position = UDim2.new(1, -64, 0.5, -11)
         closeInspectBtn.Position = UDim2.new(1, -30, 0.5, -11)
         minInspectBtn.Text = "-"
-        inspectTitleLbl.Size = UDim2.new(1, -166, 1, 0)
-        inspectTitleLbl.Text = S.inspectedPlayer and string.format("%s (@%s)", S.inspectedPlayer.DisplayName, S.inspectedPlayer.Name) or "👕 INSPECT"
+        inspectTitleLbl.Size = UDim2.new(1, -172, 1, 0)
+        inspectTitleLbl.Text = S.inspectedPlayer
+            and string.format("%s (@%s)", S.inspectedPlayer.DisplayName, S.inspectedPlayer.Name)
+            or "👕 INSPECT"
         nativeEscInspectBtn.Visible = true
         closeInspectBtn.Visible = true
         local fullTarget = UDim2.new(0, currentInspectW, 0, currentInspectH)
@@ -307,23 +310,8 @@ end)
 nativeEscInspectBtn.MouseButton1Click:Connect(function()
     if S.inspectedPlayer and F.openNativeRobloxInspect then
         F.openNativeRobloxInspect(S.inspectedPlayer)
-    end
-end)
-
-sourceModeBtn.MouseButton1Click:Connect(function()
-    if S.inspectSourceMode == "ESC" then
-        S.inspectSourceMode = "CHAR"
-        sourceModeBtn.Text = "🧍 Mode: Char"
-        sourceModeBtn.BackgroundColor3 = THEME.WARNING
-        F.Notify("Inspect Mode", "Mode Karakter: Menampilkan item pada karakter in-game.", 2.2)
-    else
-        S.inspectSourceMode = "ESC"
-        sourceModeBtn.Text = "🎯 Mode: ESC"
-        sourceModeBtn.BackgroundColor3 = THEME.PRIMARY
-        F.Notify("Inspect Mode", "Mode ESC: Sinkron 100% dengan Menu ESC Roblox.", 2.2)
-    end
-    if S.inspectedPlayer and F.inspectPlayerOutfit then
-        F.inspectPlayerOutfit(S.inspectedPlayer)
+    elseif F.Notify then
+        F.Notify("ESC UI", "Pilih pemain yang masih berada di server!", 2)
     end
 end)
 
@@ -331,6 +319,9 @@ local formatRobuxNumber = F.formatRobuxNumber or function(n)
     local s = tostring(math.floor(n or 0))
     return s:reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", "")
 end
+
+local LIMITED_GOLD = Color3.fromRGB(250, 204, 21)
+local ESC_PURPLE = Color3.fromRGB(115, 75, 225)
 
 local function createInspectCard(session, entry, layoutOrder)
     local isBundle = (entry.kind == "Bundle")
@@ -413,7 +404,7 @@ local function createInspectCard(session, entry, layoutOrder)
     Instance.new("UICorner", copyBtn).CornerRadius = UDim.new(0, 5)
 
     local buyBtn = Instance.new("TextButton", card)
-    buyBtn.Size = UDim2.new(0, 102, 0, 18)
+    buyBtn.Size = UDim2.new(0, 108, 0, 18)
     buyBtn.Position = UDim2.new(0, 162, 0, 59)
     buyBtn.Text = "🛒 Buy / View"
     buyBtn.BackgroundColor3 = THEME.SECONDARY
@@ -432,17 +423,14 @@ local function createInspectCard(session, entry, layoutOrder)
 
     buyBtn.MouseButton1Click:Connect(function()
         task.spawn(function()
-            if isBundle then
-                if entry.bundleInfo and entry.bundleInfo.isCollectible and S.inspectedPlayer and F.openNativeRobloxInspect then
+            if openEscFallback then
+                if S.inspectedPlayer and F.openNativeRobloxInspect then
                     F.openNativeRobloxInspect(S.inspectedPlayer)
                 end
+            elseif isBundle then
                 pcall(function() Svc.MarketplaceService:PromptBundlePurchase(S.player, numId) end)
             else
-                if openEscFallback and S.inspectedPlayer and F.openNativeRobloxInspect then
-                    F.openNativeRobloxInspect(S.inspectedPlayer)
-                else
-                    pcall(function() Svc.MarketplaceService:PromptPurchase(S.player, numId) end)
-                end
+                pcall(function() Svc.MarketplaceService:PromptPurchase(S.player, numId) end)
             end
         end)
     end)
@@ -467,26 +455,39 @@ local function createInspectCard(session, entry, layoutOrder)
             nameLbl.Text = (isBundle and "📦 " or "") .. (meta.name or entry.initialName or (entry.category .. " Item"))
             creatorLbl.Text = "By @" .. (meta.creatorName or "Roblox") .. (meta.hasVerified and " ☑️" or "")
 
-            if meta.robuxPrice and meta.robuxPrice > 0 then
+            if meta.noResellers then
+                openEscFallback = true
+                priceLbl.Text = "🏷️ Limited : No Resellers"
+                priceLbl.TextColor3 = THEME.WARNING
+                buyBtn.Text = "🔍 View in ESC"
+                buyBtn.BackgroundColor3 = ESC_PURPLE
+            elseif meta.isForSale and type(meta.robuxPrice) == "number" and meta.robuxPrice > 0 then
                 local fmtPrice = formatRobuxNumber(meta.robuxPrice)
-                priceLbl.Text = string.format("%s%s Robux", meta.isLimited and "🏷️ Limited : R$ " or "🏷️ Price : R$ ", fmtPrice)
-                priceLbl.TextColor3 = THEME.SECONDARY
-                buyBtn.Text = "🛒 Buy (R$ " .. fmtPrice .. ")"
-                buyBtn.BackgroundColor3 = THEME.SECONDARY
                 openEscFallback = (meta.isCollectible == true)
+                if meta.isLimited then
+                    priceLbl.Text = "🏷️ Limited : R$ " .. fmtPrice .. " Robux"
+                    priceLbl.TextColor3 = LIMITED_GOLD
+                    buyBtn.Text = openEscFallback and ("🛒 ESC (R$ " .. fmtPrice .. ")") or ("🛒 Buy (R$ " .. fmtPrice .. ")")
+                else
+                    priceLbl.Text = "🏷️ Price : R$ " .. fmtPrice .. " Robux"
+                    priceLbl.TextColor3 = THEME.SECONDARY
+                    buyBtn.Text = "🛒 Buy (R$ " .. fmtPrice .. ")"
+                end
+                buyBtn.BackgroundColor3 = THEME.SECONDARY
                 currentTotalRobux = currentTotalRobux + meta.robuxPrice
                 totalOutfitPriceLbl.Text = "💰 Total : R$ " .. formatRobuxNumber(currentTotalRobux) .. " Robux"
             elseif meta.isForSale and meta.robuxPrice == 0 then
+                openEscFallback = (meta.isCollectible == true)
                 priceLbl.Text = "🏷️ Price : FREE"
                 priceLbl.TextColor3 = THEME.CYAN_TEXT
-                buyBtn.Text = "🛒 Get Free"
+                buyBtn.Text = openEscFallback and "🛒 Free in ESC" or "🛒 Get Free"
                 buyBtn.BackgroundColor3 = THEME.PRIMARY
             else
                 openEscFallback = true
-                priceLbl.Text = "🏷️ Price : Offsale / View in ESC"
+                priceLbl.Text = "🏷️ Status : Offsale"
                 priceLbl.TextColor3 = THEME.WARNING
                 buyBtn.Text = "🔍 View in ESC"
-                buyBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 225)
+                buyBtn.BackgroundColor3 = ESC_PURPLE
             end
         end)
     end
@@ -520,6 +521,7 @@ F.inspectPlayerOutfit = function(targetPlr)
     inspectAvatarIcon.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48", targetPlr.UserId)
     inspectTitleLbl.Text = string.format("%s (@%s)", targetPlr.DisplayName, targetPlr.Name)
     totalOutfitPriceLbl.Text = "⏳ Menyinkronkan outfit..."
+    itemCountLbl.Text = ""
 
     if F.refreshP then pcall(F.refreshP) end
 
@@ -537,6 +539,7 @@ F.inspectPlayerOutfit = function(targetPlr)
         if not isMySessionActive() or not finalEntries then return end
 
         totalOutfitPriceLbl.Text = "💰 Total : R$ 0 Robux"
+        itemCountLbl.Text = string.format("📦 %d Item", #finalEntries)
 
         if #finalEntries == 0 then
             local emptyLbl = Instance.new("TextLabel", inspectScroll)
