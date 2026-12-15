@@ -12,7 +12,6 @@ S.cpPositions = S.cpPositions or {}
 S.cpPaths = S.cpPaths or {}
 S.cpScores = S.cpScores or {}
 S.cpLabels = S.cpLabels or {}
-S.cpTouchParts = S.cpTouchParts or setmetatable({}, { __mode = "v" })
 
 local scanBtn = F.createButton(summitPage, "🔍 Auto-Scan Map Checkpoints", 8, THEME.PRIMARY)
 
@@ -111,12 +110,8 @@ recBtn.MouseButton1Click:Connect(function()
         S.cpPositions[num] = myHrp.CFrame
         S.cpScores[num] = 999
         S.cpPaths[num] = "Manual Record"
-        S.cpTouchParts[num] = nil
         if not S.cpLabels[num] then
             S.cpLabels[num] = "CP " .. num
-        end
-        if F.resolveSafeCPTouchPart then
-            pcall(F.resolveSafeCPTouchPart, num, myHrp.Position)
         end
         renderCPGrid(math.max(num, getMaxExistingCP()))
         recBox.Text = tostring(num + 1)
@@ -292,7 +287,6 @@ loadFileBtn.MouseButton1Click:Connect(function()
         S.cpScores = tempScores
         S.cpLabels = tempLabels
         S.cpPaths = {}
-        table.clear(S.cpTouchParts)
         renderCPGrid(maxCP > 0 and maxCP or 10)
         F.Notify("Load Sukses!", "Berhasil memuat " .. c .. " titik CP!", 3)
     else
