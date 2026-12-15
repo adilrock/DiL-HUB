@@ -87,7 +87,6 @@ Hub.State = {
     teleportToken = 0,
     isTeleportingBypass = false,
     flyAnchorPos = nil,
-    invisibleEnabled = false,
     freecamEnabled = false,
     infJumpEnabled = false,
     instantEnabled = false,
@@ -116,6 +115,7 @@ Hub.State = {
     emoteSpeed = 1,
     isAutoSequencing = false,
     activeTween = nil,
+    activeSpectateTarget = nil,
     spectatingPlayer = nil,
     spectateHighlight = nil,
     inspectedPlayer = nil,
@@ -129,7 +129,6 @@ Hub.State = {
     cpPaths = {},
     cpScores = {},
     cpLabels = {},
-    cpTouchParts = setmetatable({}, { __mode = "v" }),
     spoofOrigPartProps = setmetatable({}, { __mode = "k" }),
     defaultMaxZoom = player.CameraMaxZoomDistance,
     origLighting = {
@@ -155,9 +154,7 @@ F.recordOrigPartProps = function(part)
     local entry = S.spoofOrigPartProps[part]
     if not entry then
         entry = {
-            CanCollide = part.CanCollide,
-            CanTouch = part.CanTouch,
-            CanQuery = part.CanQuery
+            CanCollide = part.CanCollide
         }
         S.spoofOrigPartProps[part] = entry
     end
@@ -183,9 +180,7 @@ pcall(function()
         FogEnd = 7,
         GlobalShadows = 8,
         OutdoorAmbient = 7,
-        CanCollide = 9,
-        CanTouch = 9,
-        CanQuery = 9
+        CanCollide = 9
     }
 
     local ctl = env.__idx_spoof_v4
@@ -232,11 +227,10 @@ pcall(function()
                 if val ~= nil then return true, val end
             end
         elseif kind == 9 then
-            if st.noclipEnabled or st.invisibleEnabled or st.isTeleportingBypass or st.freezeEnabled or st.bodyLockActive then
+            if st.noclipEnabled or st.isTeleportingBypass or st.freezeEnabled or st.bodyLockActive then
                 local saved = st.spoofOrigPartProps and st.spoofOrigPartProps[self]
-                if saved then
-                    local val = saved[key]
-                    if val ~= nil then return true, val end
+                if saved and saved.CanCollide ~= nil then
+                    return true, saved.CanCollide
                 end
             end
         end
@@ -311,22 +305,6 @@ F.safeStreamAround = function(pos, timeout)
     pcall(function()
         player:RequestStreamAroundAsync(pos, timeout or 2)
     end)
-end
-
-F.fireSafeTouch = function(targetPart)
-    local myHrp = F.getHRP(player)
-    if not myHrp or type(firetouchinterest) ~= "function" then return false end
-    if typeof(targetPart) ~= "Instance" or not targetPart:IsA("BasePart") or not targetPart.Parent then return false end
-    if not targetPart:FindFirstChildOfClass("TouchTransmitter") then return false end
-    pcall(function()
-        firetouchinterest(myHrp, targetPart, 0)
-        task.defer(function()
-            if myHrp and myHrp.Parent and targetPart and targetPart.Parent then
-                pcall(firetouchinterest, myHrp, targetPart, 1)
-            end
-        end)
-    end)
-    return true
 end
 
 F.smartTeleport = function(targetCFrame)
@@ -435,9 +413,6 @@ F.smartTeleport = function(targetCFrame)
         if S.airwalkEnabled and S.targetY then
             S.targetY = curHrp.Position.Y
             S.offset = 0
-        end
-        if S.invisibleEnabled and F.refreshInvisible then
-            pcall(F.refreshInvisible)
         end
     end
 
