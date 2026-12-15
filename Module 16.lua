@@ -24,6 +24,7 @@ pcall(function()
 end)
 
 local getHiddenProp = (type(gethiddenproperty) == "function" and gethiddenproperty)
+    or (type(get_hidden_prop) == "function" and set_hidden_prop and gethiddenproperty)
     or (type(get_hidden_prop) == "function" and get_hidden_prop)
     or nil
 
@@ -54,6 +55,30 @@ local function setPropSafe(inst, prop, val)
     end
     local ok = pcall(function() inst[prop] = val end)
     return ok
+end
+
+local PREF_FILE = tostring(S.SAVE_FOLDER or "DiLHub_CP") .. "/PotatoFPS_Pref.json"
+
+local function readSavedFpsPref()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return false end
+    local ok, raw = pcall(function()
+        if isfile(PREF_FILE) then return readfile(PREF_FILE) end
+        return nil
+    end)
+    if not ok or type(raw) ~= "string" or raw == "" then return false end
+    local okDec, data = pcall(function() return Svc.HttpService:JSONDecode(raw) end)
+    return (okDec and type(data) == "table" and data.enabled == true) or false
+end
+
+local function writeSavedFpsPref(enabledBool)
+    if type(writefile) ~= "function" then return end
+    pcall(function()
+        local folder = tostring(S.SAVE_FOLDER or "DiLHub_CP")
+        if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(folder) then
+            makefolder(folder)
+        end
+        writefile(PREF_FILE, Svc.HttpService:JSONEncode({ enabled = (enabledBool == true) }))
+    end)
 end
 
 local function getMemoryMb()
@@ -255,9 +280,17 @@ local fpsTables = {
         SkateboardPlatform = true,
         FlagStand = true
     },
-    avatarStrip = {
+    playerAvatarStrip = {
         Accessory = true,
         Hat = true,
+        CharacterMesh = true,
+        Shirt = true,
+        Pants = true,
+        ShirtGraphic = true,
+        WrapLayer = true,
+        WrapTarget = true
+    },
+    npcClothingStrip = {
         CharacterMesh = true,
         Shirt = true,
         Pants = true,
@@ -301,7 +334,6 @@ local fpsTables = {
         BillboardGui = true,
         SurfaceGui = true,
         Humanoid = true,
-        Animator = true,
         VideoFrame = true
     },
     foliageWords = {
@@ -310,20 +342,25 @@ local fpsTables = {
         "bunga", "petal", "kelopak", "shrub", "hedge", "ivy", "ranting", "twig",
         "canopy", "pineneedle", "dandelion", "sakura", "mushroom", "jamur",
         "pebble", "kerikil", "debris", "ornament", "hiasan", "decor", "lantern",
-        "lentera", "icicle", "firefly", "butterfly", "vfx", "particle"
+        "lentera", "icicle", "firefly", "butterfly", "cobweb", "spiderweb",
+        "seaweed", "coral"
     },
     treeWords = {
         "tree", "pohon", "pine", "cemara", "sakura", "palm", "kelapa", "bamboo",
         "bambu", "plant", "tanaman", "forest", "hutan"
     },
     camWeatherWords = {
-        "rain", "snow", "weather", "fog", "mist", "wind", "cloud", "fx", "vfx",
-        "particle", "dust", "storm", "hujan", "salju", "kabut", "awan"
+        "rain", "snow", "weather", "fog", "mist", "wind", "cloud", "dust",
+        "storm", "hujan", "salju", "kabut", "awan", "vignette", "blur"
     },
     keepGameplayWords = {
         "kill", "lava", "laser", "trap", "damage", "dmg", "hurt", "dead",
         "tele", "portal", "pad", "zone", "trigger", "sensor", "stage", "cp",
-        "pos", "check", "summit", "puncak", "spawn", "finish", "goal", "waypoint"
+        "pos", "check", "summit", "puncak", "spawn", "finish", "goal", "waypoint",
+        "aoe", "telegraph", "warning", "danger", "indicator", "marker", "circle",
+        "ring", "reticle", "attack", "hitbox", "skill", "projectile", "orb",
+        "chest", "loot", "drop", "crate", "treasure", "reward", "key", "door",
+        "gate", "lever", "switch", "button", "puzzle", "altar", "shrine", "crystal"
     }
 }
 
@@ -335,13 +372,34 @@ local function isFlatSignShape(part)
     return (minDim <= 0.65 and midDim >= 1.0 and maxDim <= 8.5)
 end
 
-local function hasGameplayKeywordInChain(part)
-    local curr = part
+local function hasGameplayKeywordInChain(inst)
+    local curr = inst
     local depth = 0
     while curr and curr ~= Svc.Workspace and depth < 4 do
         local n = curr.Name:lower()
         for i = 1, #fpsTables.keepGameplayWords do
             if n:find(fpsTables.keepGameplayWords[i], 1, true) then
+                return true
+            end
+        end
+        curr = curr.Parent
+        depth = depth + 1
+    end
+    return false
+end
+
+local function hasTreeKeywordInChain(inst)
+    local curr = inst
+    local depth = 0
+    while curr and curr ~= Svc.Workspace and depth < 4 do
+        local n = curr.Name:lower()
+        for i = 1, #fpsTables.treeWords do
+            if n:find(fpsTables.treeWords[i], 1, true) then
+                return true
+            end
+        end
+        for i = 1, #fpsTables.foliageWords do
+            if n:find(fpsTables.foliageWords[i], 1, true) then
                 return true
             end
         end
@@ -362,7 +420,7 @@ local function isProtectedInteractivePart(part)
         or part:FindFirstChildWhichIsA("LocalScript", true) then
         return true
     end
-    if part:FindFirstChildOfClass("Decal") and isFlatSignShape(part) then
+    if part:FindFirstChildOfClass("Decal") and (isFlatSignShape(part) or (not part.CanCollide and part.Transparency >= 0.85 and not hasTreeKeywordInChain(part))) then
         return true
     end
     if hasGameplayKeywordInChain(part) then
@@ -450,16 +508,22 @@ local function shouldPreserveDecalOrSign(inst)
     if not parent then return false end
     if fallbackIsSignboardPart(parent) or fallbackIsCheckpointPart(parent) then return true end
     if parent:FindFirstChildOfClass("SurfaceGui") or parent:FindFirstChildOfClass("BillboardGui") then return true end
+    if hasGameplayKeywordInChain(inst) then return true end
 
     local n = (inst.Name .. " " .. parent.Name):lower()
     if n:find("sign") or n:find("arrow") or n:find("panah") or n:find("cp") or n:find("pos")
         or n:find("stage") or n:find("number") or n:find("guide") or n:find("map") or n:find("info")
-        or n:find("kode") or n:find("clue") or n:find("papan") or n:find("arah") then
+        or n:find("kode") or n:find("clue") or n:find("papan") or n:find("arah") or n:find("rune") then
         return true
     end
 
-    if inst.ClassName == "Decal" and fpsTables.basePart[parent.ClassName] and isFlatSignShape(parent) then
-        return true
+    if inst.ClassName == "Decal" and fpsTables.basePart[parent.ClassName] then
+        if isFlatSignShape(parent) then
+            return true
+        end
+        if not parent.CanCollide and parent.Transparency >= 0.85 and not hasTreeKeywordInChain(parent) then
+            return true
+        end
     end
     return false
 end
@@ -475,33 +539,24 @@ end
 local function shouldPreserveBeam(inst)
     local parent = inst and inst.Parent
     if not parent then return false end
+    if hasGameplayKeywordInChain(inst) then return true end
     return fallbackIsCheckpointPart(parent) or fallbackIsSignboardPart(parent)
-end
-
-local function isAnchoredStationaryNpc(model)
-    if not model or model.ClassName ~= "Model" then return false end
-    if Svc.Players:GetPlayerFromCharacter(model) ~= nil then return false end
-    local root = model:FindFirstChild("HumanoidRootPart")
-        or model.PrimaryPart
-        or model:FindFirstChild("UpperTorso")
-        or model:FindFirstChild("Torso")
-        or model:FindFirstChild("Head")
-        or model:FindFirstChildWhichIsA("BasePart")
-    return (root ~= nil and root.Anchored == true)
 end
 
 local fpsState = {
     busy = false,
+    zoneSweeping = false,
+    streamWorkerActive = false,
     purgedCount = 0,
     foliagePurged = 0,
     accPurged = 0,
+    lastSweepPos = nil,
     savedEngine = nil,
     streamQueue = {},
-    swapBatch = {},
     queuedSet = setmetatable({}, { __mode = "k" }),
+    processedSet = setmetatable({}, { __mode = "k" }),
     purgedSet = setmetatable({}, { __mode = "k" }),
     culledChars = setmetatable({}, { __mode = "k" }),
-    streamPending = false,
     detachedMatVariants = {},
     charConns = {},
     origParts = setmetatable({}, { __mode = "k" }),
@@ -545,18 +600,7 @@ local function silenceHumanoidOverhead(hum)
     end)
 end
 
-local function freezeStationaryAnimator(anim)
-    if not anim or anim.Parent == nil then return end
-    pcall(function()
-        for _, trk in ipairs(anim:GetPlayingAnimationTracks()) do
-            pcall(function() trk:Stop(0) end)
-        end
-    end)
-    fpsState.accPurged = fpsState.accPurged + 1
-    pcall(function() anim:Destroy() end)
-end
-
-local function potatoLimbPart(part, chrModel)
+local function potatoPlayerLimbPart(part, chrModel)
     if not part or part.Parent == nil then return end
     local cls = part.ClassName
     local rec = fpsState.origParts[part]
@@ -597,6 +641,60 @@ local function potatoLimbPart(part, chrModel)
                 part.DoubleSided = false
             end
         end)
+        pcall(function()
+            if rec.RenderFidelity == nil then
+                local okRf, rf = getPropSafe(part, "RenderFidelity")
+                if okRf then
+                    rec.RenderFidelity = rf
+                end
+            end
+            setPropSafe(part, "RenderFidelity", Enum.RenderFidelity.Performance)
+        end)
+    end
+end
+
+local function potatoNpcPart(part)
+    if not part or part.Parent == nil then return end
+    local cls = part.ClassName
+    local rec = fpsState.origParts[part]
+    if rec == nil then
+        rec = {
+            Material = part.Material,
+            Reflectance = part.Reflectance,
+            CastShadow = part.CastShadow
+        }
+        fpsState.origParts[part] = rec
+    end
+    pcall(function()
+        part.Material = Enum.Material.SmoothPlastic
+        part.Reflectance = 0
+        part.CastShadow = false
+    end)
+    if cls == "MeshPart" and not shouldPreserveMeshTexture(part) then
+        pcall(function()
+            if rec.TextureID == nil then
+                rec.TextureID = part.TextureID
+            end
+            part.TextureID = ""
+        end)
+        pcall(function()
+            if part.DoubleSided then
+                if rec.DoubleSided == nil then
+                    rec.DoubleSided = true
+                end
+                part.DoubleSided = false
+            end
+        end)
+        pcall(function()
+            if rec.RenderFidelity == nil then
+                local okRf, rf = getPropSafe(part, "RenderFidelity")
+                if okRf then
+                    rec.RenderFidelity = rf
+                end
+            end
+            setPropSafe(part, "RenderFidelity", Enum.RenderFidelity.Performance)
+        end)
+    elseif fpsTables.csgPart[cls] then
         pcall(function()
             if rec.RenderFidelity == nil then
                 local okRf, rf = getPropSafe(part, "RenderFidelity")
@@ -728,23 +826,21 @@ local function tryInstantPurgeByClass(v, cls, deferredDestroy)
     return false
 end
 
-local function stripOtherCharacterAssets(chr, deferred, isNpcModel)
+local function stripOtherCharacterAssets(chr, deferred)
     if not chr or chr.Parent == nil or not S.fpsBoosted then return end
     if S.player and chr == S.player.Character then return end
-
-    local stationaryNpc = isNpcModel and isAnchoredStationaryNpc(chr)
 
     for _, ch in ipairs(chr:GetChildren()) do
         if ch.Parent ~= nil then
             local c = ch.ClassName
-            if fpsTables.avatarStrip[c] then
+            if fpsTables.playerAvatarStrip[c] then
                 hardPurgeVisualEffect(ch, deferred, "acc")
             elseif c == "ForceField" then
                 hardPurgeVisualEffect(ch, deferred)
             elseif c == "Humanoid" then
                 silenceHumanoidOverhead(ch)
             elseif fpsTables.basePart[c] then
-                potatoLimbPart(ch, chr)
+                potatoPlayerLimbPart(ch, chr)
             end
         end
     end
@@ -752,25 +848,20 @@ local function stripOtherCharacterAssets(chr, deferred, isNpcModel)
     for _, desc in ipairs(chr:GetDescendants()) do
         if desc.Parent ~= nil then
             local dc = desc.ClassName
-            if fpsTables.avatarStrip[dc] then
+            if fpsTables.playerAvatarStrip[dc] then
                 hardPurgeVisualEffect(desc, deferred, "acc")
-            elseif dc == "SurfaceAppearance" or dc == "Decal" or dc == "Texture" then
+            elseif dc == "SurfaceAppearance" or dc == "Decal" or dc == "Texture"
+                or dc == "BillboardGui" or dc == "SurfaceGui" then
                 hardPurgeVisualEffect(desc, deferred, "acc")
-            elseif dc == "BillboardGui" or dc == "SurfaceGui" then
-                if not isNpcModel or not fallbackIsSignboardPart(desc) then
-                    hardPurgeVisualEffect(desc, deferred, "acc")
-                end
             elseif dc == "Humanoid" then
                 silenceHumanoidOverhead(desc)
-            elseif dc == "Animator" and stationaryNpc then
-                freezeStationaryAnimator(desc)
             elseif fpsTables.meshObj[dc] then
                 if fpsState.origSpecialMeshes[desc] == nil then
                     fpsState.origSpecialMeshes[desc] = desc.TextureId
                 end
                 pcall(function() desc.TextureId = "" end)
             elseif fpsTables.basePart[dc] then
-                potatoLimbPart(desc, chr)
+                potatoPlayerLimbPart(desc, chr)
             else
                 tryInstantPurgeByClass(desc, dc, deferred)
             end
@@ -794,14 +885,18 @@ local function setCharacterCulledState(chr, wantCull)
     end
 end
 
+local function getCurrentReferencePosition()
+    local cam = Svc.Workspace.CurrentCamera or S.camera
+    if cam then
+        return cam.CFrame.Position
+    end
+    local myHrp = F.getHRP(S.player)
+    return myHrp and myHrp.Position or nil
+end
+
 local function updateCrowdDistanceCull()
     if not S.fpsBoosted or Hub.Alive == false then return end
-    local cam = Svc.Workspace.CurrentCamera or S.camera
-    local refPos = (cam and cam.CFrame.Position) or nil
-    if not refPos then
-        local myHrp = F.getHRP(S.player)
-        refPos = myHrp and myHrp.Position or nil
-    end
+    local refPos = getCurrentReferencePosition()
     if not refPos then return end
 
     local specUid = (S.activeSpectateTarget and S.activeSpectateTarget.UserId)
@@ -834,16 +929,6 @@ local function updateCrowdDistanceCull()
     end
 end
 
-task.spawn(function()
-    while Hub.Alive ~= false do
-        task.wait(1.4)
-        if Hub.Alive == false then break end
-        if S.fpsBoosted and not fpsState.busy then
-            pcall(updateCrowdDistanceCull)
-        end
-    end
-end)
-
 local function unbindOtherPlayerTracker(p)
     local uid = p and p.UserId
     local list = uid and fpsState.charConns[uid]
@@ -867,13 +952,13 @@ local function bindOtherPlayerTracker(p)
         if not S.fpsBoosted or Hub.Alive == false then return end
         task.delay(0.25, function()
             if Hub.Alive ~= false and S.fpsBoosted then
-                stripOtherCharacterAssets(newChr, true, false)
+                stripOtherCharacterAssets(newChr, true)
                 pcall(updateCrowdDistanceCull)
             end
         end)
         task.delay(1.5, function()
             if Hub.Alive ~= false and S.fpsBoosted then
-                stripOtherCharacterAssets(newChr, true, false)
+                stripOtherCharacterAssets(newChr, true)
                 pcall(updateCrowdDistanceCull)
             end
         end)
@@ -882,7 +967,7 @@ local function bindOtherPlayerTracker(p)
     pcall(function()
         table.insert(conns, p.CharacterAppearanceLoaded:Connect(function(appChr)
             if Hub.Alive ~= false and S.fpsBoosted then
-                task.defer(stripOtherCharacterAssets, appChr, true, false)
+                task.defer(stripOtherCharacterAssets, appChr, true)
             end
         end))
     end)
@@ -898,7 +983,7 @@ track(Svc.Players.PlayerAdded:Connect(function(p)
     if isOtherServerPlayer(p) then
         bindOtherPlayerTracker(p)
         if S.fpsBoosted and p.Character then
-            task.defer(stripOtherCharacterAssets, p.Character, true, false)
+            task.defer(stripOtherCharacterAssets, p.Character, true)
         end
     end
 end))
@@ -906,6 +991,76 @@ end))
 track(Svc.Players.PlayerRemoving:Connect(function(p)
     unbindOtherPlayerTracker(p)
 end))
+
+local lockingLighting = false
+
+local function enforcePotatoLightingProps()
+    if lockingLighting or not S.fpsBoosted or Hub.Alive == false then return end
+    lockingLighting = true
+    pcall(function()
+        if Svc.Lighting.GlobalShadows ~= false then
+            if not S.fullbrightEnabled and S.origLighting then
+                S.origLighting.GlobalShadows = true
+            end
+            Svc.Lighting.GlobalShadows = false
+        end
+        if Svc.Lighting.EnvironmentDiffuseScale ~= 0 then
+            if fpsState.savedEngine then
+                fpsState.savedEngine.EnvDiffuse = Svc.Lighting.EnvironmentDiffuseScale
+            end
+            Svc.Lighting.EnvironmentDiffuseScale = 0
+        end
+        if Svc.Lighting.EnvironmentSpecularScale ~= 0 then
+            if fpsState.savedEngine then
+                fpsState.savedEngine.EnvSpecular = Svc.Lighting.EnvironmentSpecularScale
+            end
+            Svc.Lighting.EnvironmentSpecularScale = 0
+        end
+        if Svc.Lighting.ShadowSoftness ~= 0 then
+            if fpsState.savedEngine then
+                fpsState.savedEngine.ShadowSoftness = Svc.Lighting.ShadowSoftness
+            end
+            Svc.Lighting.ShadowSoftness = 0
+        end
+    end)
+    lockingLighting = false
+end
+
+for _, propName in ipairs({ "GlobalShadows", "EnvironmentDiffuseScale", "EnvironmentSpecularScale", "ShadowSoftness" }) do
+    pcall(function()
+        track(Svc.Lighting:GetPropertyChangedSignal(propName):Connect(enforcePotatoLightingProps))
+    end)
+end
+
+local function reassertZoneEngineFlags()
+    if not S.fpsBoosted or Hub.Alive == false then return end
+    pcall(function()
+        local rend = settings().Rendering
+        rend.QualityLevel = Enum.QualityLevel.Level01
+        rend.EditQualityLevel = Enum.QualityLevel.Level01
+        pcall(function()
+            rend.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
+        end)
+        setPropSafe(rend, "EagerBulkExecution", false)
+        setPropSafe(rend, "FRMMinGrassDistance", 0)
+        setPropSafe(rend, "FRMMaxGrassDistance", 0)
+        setPropSafe(rend, "FRMMinShadowDistance", 0)
+        setPropSafe(rend, "FRMMaxShadowDistance", 0)
+    end)
+    if not S.activeSpectateTarget and not S.spectatingPlayer then
+        pcall(function()
+            setPropSafe(Svc.Workspace, "StreamOutBehavior", Enum.StreamOutBehavior.Opportunistic)
+        end)
+    end
+    pcall(function() Svc.Workspace.GlobalWind = Vector3.zero end)
+    local terrain = Svc.Workspace.Terrain
+    if terrain then
+        setPropSafe(terrain, "Decoration", false)
+        setPropSafe(terrain, "CastShadow", false)
+    end
+    enforcePotatoLightingProps()
+    syncAtmospheres()
+end
 
 local function applyEngineFpsSettings()
     if not fpsState.savedEngine then
@@ -1017,25 +1172,7 @@ local function applyEngineFpsSettings()
         fpsState.savedEngine = st
     end
 
-    pcall(function()
-        local rend = settings().Rendering
-        rend.QualityLevel = Enum.QualityLevel.Level01
-        rend.EditQualityLevel = Enum.QualityLevel.Level01
-        pcall(function()
-            rend.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
-        end)
-        setPropSafe(rend, "EagerBulkExecution", false)
-        setPropSafe(rend, "FRMMinGrassDistance", 0)
-        setPropSafe(rend, "FRMMaxGrassDistance", 0)
-        setPropSafe(rend, "FRMMinShadowDistance", 0)
-        setPropSafe(rend, "FRMMaxShadowDistance", 0)
-    end)
-
-    if not S.activeSpectateTarget and not S.spectatingPlayer then
-        pcall(function()
-            setPropSafe(Svc.Workspace, "StreamOutBehavior", Enum.StreamOutBehavior.Opportunistic)
-        end)
-    end
+    reassertZoneEngineFlags()
 
     pcall(function()
         setPropSafe(Svc.Workspace, "ClientAnimatorThrottling", Enum.ClientAnimatorThrottlingMode.Enabled)
@@ -1056,10 +1193,6 @@ local function applyEngineFpsSettings()
         setPropSafe(Svc.Workspace, "RenderingCacheOptimizations", Enum.RenderingCacheOptimizationMode.Enabled)
     end)
 
-    pcall(function()
-        Svc.Workspace.GlobalWind = Vector3.zero
-    end)
-
     if SoundSvc then
         pcall(function()
             SoundSvc.AmbientReverb = Enum.ReverbType.NoReverb
@@ -1070,13 +1203,6 @@ local function applyEngineFpsSettings()
             end
         end
     end
-
-    pcall(function()
-        Svc.Lighting.GlobalShadows = false
-        Svc.Lighting.EnvironmentDiffuseScale = 0
-        Svc.Lighting.EnvironmentSpecularScale = 0
-        Svc.Lighting.ShadowSoftness = 0
-    end)
 
     local okCompat = false
     pcall(function()
@@ -1111,13 +1237,12 @@ local function applyEngineFpsSettings()
             terrain.WaterReflectance = 0
             terrain.WaterTransparency = 0
         end)
-        setPropSafe(terrain, "Decoration", false)
-        setPropSafe(terrain, "CastShadow", false)
     end
 end
 
 local function optimizeSingleInstance(v, memo, deferredDestroy)
     if not v or v.Parent == nil or isHubProtectedInstance(v) then return end
+    if fpsState.processedSet[v] or fpsState.purgedSet[v] then return end
     local cls = v.ClassName
 
     if tryInstantPurgeByClass(v, cls, deferredDestroy) then
@@ -1151,13 +1276,14 @@ local function optimizeSingleInstance(v, memo, deferredDestroy)
             v.SunTextureId = ""
             v.MoonTextureId = ""
         end)
+        fpsState.processedSet[v] = true
         return
     elseif cls == "MaterialVariant" then
         if v.Parent == MatService then
             if not table.find(fpsState.detachedMatVariants, v) then
                 table.insert(fpsState.detachedMatVariants, v)
             end
-            pcall(function() v.Parent = nil end)
+            pcall(function() mv_detach = v; v.Parent = nil end)
         else
             hardPurgeVisualEffect(v, deferredDestroy)
         end
@@ -1175,17 +1301,18 @@ local function optimizeSingleInstance(v, memo, deferredDestroy)
             v.Volume = 0
             v.Visible = false
         end)
+        fpsState.processedSet[v] = true
         return
     end
 
     local isPart = fpsTables.basePart[cls] == true
-    local isAvatarAcc = fpsTables.avatarStrip[cls] == true
+    local isPlayerAcc = fpsTables.playerAvatarStrip[cls] == true
     local isMeshObj = fpsTables.meshObj[cls] == true
 
-    if not isPart and not isAvatarAcc and not isMeshObj
+    if not isPart and not isPlayerAcc and not isMeshObj
         and cls ~= "SurfaceAppearance" and cls ~= "Texture" and cls ~= "Decal"
         and cls ~= "Sound" and cls ~= "BillboardGui" and cls ~= "SurfaceGui"
-        and cls ~= "Humanoid" and cls ~= "Animator" then
+        and cls ~= "Humanoid" then
         return
     end
 
@@ -1208,20 +1335,12 @@ local function optimizeSingleInstance(v, memo, deferredDestroy)
             pcall(function() v.Enabled = false end)
         end
         return
-    elseif rel == 2 or rel == 3 then
-        local isNpc = (rel == 3)
-        if isAvatarAcc or cls == "SurfaceAppearance" or cls == "Decal" or cls == "Texture" then
+    elseif rel == 2 then
+        if isPlayerAcc or cls == "SurfaceAppearance" or cls == "Decal" or cls == "Texture"
+            or cls == "BillboardGui" or cls == "SurfaceGui" then
             hardPurgeVisualEffect(v, deferredDestroy, "acc")
-        elseif cls == "BillboardGui" or cls == "SurfaceGui" then
-            if not isNpc or not fallbackIsSignboardPart(v) then
-                hardPurgeVisualEffect(v, deferredDestroy, "acc")
-            end
         elseif cls == "Humanoid" then
             silenceHumanoidOverhead(v)
-        elseif cls == "Animator" then
-            if isNpc and isAnchoredStationaryNpc(ownerModel) then
-                freezeStationaryAnimator(v)
-            end
         elseif cls == "Sound" then
             if fpsState.origSounds[v] == nil then
                 fpsState.origSounds[v] = {
@@ -1241,7 +1360,25 @@ local function optimizeSingleInstance(v, memo, deferredDestroy)
             end
             pcall(function() v.TextureId = "" end)
         elseif isPart then
-            potatoLimbPart(v, (rel == 2) and ownerModel or nil)
+            potatoPlayerLimbPart(v, ownerModel)
+        end
+        return
+    elseif rel == 3 then
+        if fpsTables.npcClothingStrip[cls] or cls == "SurfaceAppearance" or cls == "Texture" then
+            hardPurgeVisualEffect(v, deferredDestroy, "acc")
+        elseif cls == "Decal" then
+            if not shouldPreserveDecalOrSign(v) then
+                hardPurgeVisualEffect(v, deferredDestroy, "acc")
+            end
+        elseif isMeshObj then
+            if not shouldPreserveMeshTexture(v) then
+                if fpsState.origSpecialMeshes[v] == nil then
+                    fpsState.origSpecialMeshes[v] = v.TextureId
+                end
+                pcall(function() v.TextureId = "" end)
+            end
+        elseif isPart then
+            potatoNpcPart(v)
         end
         return
     end
@@ -1260,12 +1397,14 @@ local function optimizeSingleInstance(v, memo, deferredDestroy)
                     v:Stop()
                 end
             end)
+            fpsState.processedSet[v] = true
         end
         return
     elseif cls == "SurfaceAppearance" then
         if not shouldPreserveMeshTexture(v) then
             hardPurgeVisualEffect(v, deferredDestroy)
         end
+        return
     elseif isMeshObj then
         if not shouldPreserveMeshTexture(v) then
             if fpsState.origSpecialMeshes[v] == nil then
@@ -1273,10 +1412,15 @@ local function optimizeSingleInstance(v, memo, deferredDestroy)
             end
             pcall(function() v.TextureId = "" end)
         end
+        fpsState.processedSet[v] = true
+        return
     elseif cls == "Texture" or cls == "Decal" then
         if not shouldPreserveDecalOrSign(v) then
             hardPurgeVisualEffect(v, deferredDestroy)
+        else
+            fpsState.processedSet[v] = true
         end
+        return
     elseif isPart then
         local origMat = v.Material
         if isFoliageOrDecorPart(v, origMat) then
@@ -1346,14 +1490,102 @@ local function optimizeSingleInstance(v, memo, deferredDestroy)
                 setPropSafe(v, "RenderFidelity", Enum.RenderFidelity.Performance)
             end)
         end
+
+        fpsState.processedSet[v] = true
     end
 end
 
+local function sweepCameraRig()
+    if not S.fpsBoosted or Hub.Alive == false then return end
+    local cam = Svc.Workspace.CurrentCamera
+    if not cam then return end
+    local memo = {}
+    for _, cv in ipairs(cam:GetDescendants()) do
+        optimizeSingleInstance(cv, memo, true)
+    end
+end
+
+local function runIncrementalZoneSweep()
+    if fpsState.zoneSweeping or fpsState.busy or not S.fpsBoosted or Hub.Alive == false then return end
+    fpsState.zoneSweeping = true
+    task.spawn(function()
+        reassertZoneEngineFlags()
+        sweepCameraRig()
+
+        local memo = {}
+        for _, lv in ipairs(Svc.Lighting:GetDescendants()) do
+            if not fpsState.processedSet[lv] and not fpsState.purgedSet[lv] then
+                optimizeSingleInstance(lv, memo, false)
+            end
+        end
+
+        local list = Svc.Workspace:GetDescendants()
+        local newlyTouched = 0
+        for idx = 1, #list do
+            local item = list[idx]
+            if item and not fpsState.processedSet[item] and not fpsState.purgedSet[item] then
+                optimizeSingleInstance(item, memo, false)
+                newlyTouched = newlyTouched + 1
+            end
+            if idx % 1100 == 0 or newlyTouched >= 550 then
+                newlyTouched = 0
+                memo = {}
+                task.wait()
+                if Hub.Alive == false or not S.fpsBoosted then
+                    fpsState.zoneSweeping = false
+                    return
+                end
+            end
+        end
+        list = nil
+        memo = nil
+        pcall(collectgarbage, "step", 180)
+        fpsState.zoneSweeping = false
+    end)
+end
+
+track(Svc.Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    if S.fpsBoosted and Hub.Alive ~= false then
+        task.defer(sweepCameraRig)
+    end
+end))
+
+track(S.player.CharacterAdded:Connect(function()
+    if S.fpsBoosted and Hub.Alive ~= false then
+        task.delay(0.8, function()
+            if Hub.Alive ~= false and S.fpsBoosted then
+                fpsState.lastSweepPos = getCurrentReferencePosition()
+                runIncrementalZoneSweep()
+                pcall(updateCrowdDistanceCull)
+            end
+        end)
+    end
+end))
+
+task.spawn(function()
+    while Hub.Alive ~= false do
+        task.wait(1.4)
+        if Hub.Alive == false then break end
+        if S.fpsBoosted and not fpsState.busy then
+            pcall(updateCrowdDistanceCull)
+            local refPos = getCurrentReferencePosition()
+            if refPos then
+                if not fpsState.lastSweepPos or (refPos - fpsState.lastSweepPos).Magnitude >= 95 then
+                    fpsState.lastSweepPos = refPos
+                    runIncrementalZoneSweep()
+                end
+            end
+        end
+    end
+end)
+
 local function restoreFpsBoost()
     S.fpsBoosted = false
+    fpsState.lastSweepPos = nil
     table.clear(fpsState.streamQueue)
-    table.clear(fpsState.swapBatch)
     table.clear(fpsState.queuedSet)
+    table.clear(fpsState.processedSet)
+    table.clear(fpsState.purgedSet)
 
     for chr in pairs(fpsState.culledChars) do
         if chr and chr.Parent ~= nil then
@@ -1544,6 +1776,57 @@ local function restoreFpsBoost()
 end
 F.restoreFpsBoost = restoreFpsBoost
 
+local function startStreamDrainWorker()
+    if fpsState.streamWorkerActive then return end
+    fpsState.streamWorkerActive = true
+    task.spawn(function()
+        task.wait(0.18)
+        local totalDrained = 0
+        while Hub.Alive ~= false and S.fpsBoosted do
+            local qLen = #fpsState.streamQueue
+            if qLen == 0 then
+                break
+            end
+
+            local batch = fpsState.streamQueue
+            fpsState.streamQueue = {}
+            local memo = {}
+
+            for idx = 1, qLen do
+                local item = batch[idx]
+                if item then
+                    fpsState.queuedSet[item] = nil
+                    optimizeSingleInstance(item, memo, false)
+                    totalDrained = totalDrained + 1
+                end
+                if idx % 650 == 0 then
+                    memo = {}
+                    task.wait()
+                    if Hub.Alive == false or not S.fpsBoosted then
+                        fpsState.streamWorkerActive = false
+                        table.clear(fpsState.streamQueue)
+                        table.clear(fpsState.queuedSet)
+                        return
+                    end
+                end
+            end
+            memo = nil
+
+            if #fpsState.streamQueue > 0 then
+                task.wait(0.06)
+            end
+        end
+
+        fpsState.streamWorkerActive = false
+        if totalDrained >= 1200 then
+            pcall(collectgarbage, "step", 220)
+        end
+        if Hub.Alive ~= false and S.fpsBoosted and #fpsState.streamQueue > 0 then
+            startStreamDrainWorker()
+        end
+    end)
+end
+
 local function enqueueStreamedFpsInstance(obj)
     if not Hub.Alive or not obj then return end
     local cls = obj.ClassName
@@ -1555,58 +1838,21 @@ local function enqueueStreamedFpsInstance(obj)
         return
     end
 
+    if fpsState.processedSet[obj] or fpsState.purgedSet[obj] then
+        return
+    end
+
     if tryInstantPurgeByClass(obj, cls, true) then
         return
     end
 
-    if not fpsTables.streamTarget[cls] then
+    if not fpsTables.streamTarget[cls] or fpsState.queuedSet[obj] then
         return
     end
 
-    if fpsState.queuedSet[obj] or #fpsState.streamQueue >= 3600 then
-        return
-    end
     fpsState.queuedSet[obj] = true
     fpsState.streamQueue[#fpsState.streamQueue + 1] = obj
-
-    if not fpsState.streamPending then
-        fpsState.streamPending = true
-        task.delay(0.24, function()
-            fpsState.streamPending = false
-            if Hub.Alive == false or not S.fpsBoosted then
-                table.clear(fpsState.streamQueue)
-                table.clear(fpsState.queuedSet)
-                return
-            end
-
-            local count = #fpsState.streamQueue
-            if count == 0 then return end
-
-            local batch = fpsState.streamQueue
-            fpsState.streamQueue = fpsState.swapBatch
-            fpsState.swapBatch = batch
-            table.clear(fpsState.streamQueue)
-
-            local memo = {}
-            for idx = 1, count do
-                local item = batch[idx]
-                batch[idx] = nil
-                if item then
-                    fpsState.queuedSet[item] = nil
-                    if idx % 750 == 0 then
-                        task.wait()
-                        if Hub.Alive == false or not S.fpsBoosted then
-                            table.clear(batch)
-                            table.clear(fpsState.queuedSet)
-                            return
-                        end
-                    end
-                    optimizeSingleInstance(item, memo, false)
-                end
-            end
-            memo = nil
-        end)
-    end
+    startStreamDrainWorker()
 end
 
 track(Svc.Workspace.DescendantAdded:Connect(enqueueStreamedFpsInstance))
@@ -1618,14 +1864,20 @@ if SoundSvc then
     track(SoundSvc.DescendantAdded:Connect(enqueueStreamedFpsInstance))
 end
 
-F.togglePotatoFps = function()
+F.togglePotatoFps = function(isAutoBoot)
     if fpsState.busy then return end
     if S.fpsBoosted then
+        if isAutoBoot == true then return end
+        writeSavedFpsPref(false)
         restoreFpsBoost()
         if F.Notify then
             F.Notify("Potato Boost OFF", "Tekstur, langit & avatar dikembalikan ke normal!", 2.2)
         end
         return
+    end
+
+    if isAutoBoot ~= true then
+        writeSavedFpsPref(true)
     end
 
     fpsState.busy = true
@@ -1647,7 +1899,7 @@ F.togglePotatoFps = function()
             if isOtherServerPlayer(p) then
                 bindOtherPlayerTracker(p)
                 if p.Character then
-                    stripOtherCharacterAssets(p.Character, false, false)
+                    stripOtherCharacterAssets(p.Character, false)
                 end
             end
         end
@@ -1657,17 +1909,13 @@ F.togglePotatoFps = function()
             optimizeSingleInstance(lv, memo, false)
         end
 
-        local cam = Svc.Workspace.CurrentCamera
-        if cam then
-            for _, cv in ipairs(cam:GetDescendants()) do
-                optimizeSingleInstance(cv, memo, false)
-            end
-        end
+        sweepCameraRig()
 
         local list = Svc.Workspace:GetDescendants()
         for idx = 1, #list do
             local v = list[idx]
             if idx % 900 == 0 then
+                memo = {}
                 task.wait()
                 if Hub.Alive == false or not S.fpsBoosted then
                     fpsState.busy = false
@@ -1679,6 +1927,7 @@ F.togglePotatoFps = function()
         list = nil
         memo = nil
 
+        fpsState.lastSweepPos = getCurrentReferencePosition()
         pcall(updateCrowdDistanceCull)
         task.wait(0.25)
         pcall(collectgarbage, "collect")
@@ -1687,12 +1936,16 @@ F.togglePotatoFps = function()
         fpsState.busy = false
         if Hub.Alive ~= false and S.fpsBoosted then
             syncFpsButtonVisual()
+            if #fpsState.streamQueue > 0 then
+                startStreamDrainWorker()
+            end
             local memAfter = getMemoryMb()
             if F.Notify then
+                local titleTxt = (isAutoBoot == true) and "Auto-Potato Dungeon ON" or "Potato Mode Aktif"
                 if memBefore and memAfter then
                     local diff = math.max(0, memBefore - memAfter)
                     F.Notify(
-                        "Potato Mode Aktif",
+                        titleTxt,
                         string.format(
                             "VFX:%d | Prop:%d | Avatar:%d dihapus! RAM: %d MB (-%d MB)",
                             fpsState.purgedCount,
@@ -1705,9 +1958,9 @@ F.togglePotatoFps = function()
                     )
                 else
                     F.Notify(
-                        "Potato Mode Aktif",
+                        titleTxt,
                         string.format(
-                            "VFX:%d | Prop:%d | Avatar:%d dihapus + Distance Cull ON!",
+                            "VFX:%d | Prop:%d | Avatar:%d dihapus + Dungeon Sync ON!",
                             fpsState.purgedCount,
                             fpsState.foliagePurged,
                             fpsState.accPurged
@@ -1716,6 +1969,14 @@ F.togglePotatoFps = function()
                     )
                 end
             end
+        end
+    end)
+end
+
+if readSavedFpsPref() then
+    task.delay(0.35, function()
+        if Hub.Alive ~= false and not S.fpsBoosted and F.togglePotatoFps then
+            F.togglePotatoFps(true)
         end
     end)
 end
