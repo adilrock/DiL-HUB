@@ -22,8 +22,7 @@ local rotLockBindName = F.randomString(math.random(11, 15))
 local rotLockBound = false
 local savedRotationType = nil
 
-local cachedCharParts, cachedCharDecals = {}, {}
-local origInvisFlags = {}
+local cachedCharParts = {}
 local origPartCollide = setmetatable({}, { __mode = "k" })
 local charCacheConns = {}
 local inputFreezeApplied = false
@@ -66,56 +65,6 @@ local function setRotationLockBound(enable)
     end
 end
 
-local function applyInvisToPart(part)
-    if not part or not part:IsA("BasePart") then return end
-    if F.recordOrigPartProps then F.recordOrigPartProps(part) end
-    if not origInvisFlags[part] then
-        origInvisFlags[part] = {
-            canTouch = part.CanTouch,
-            canQuery = part.CanQuery
-        }
-    end
-    if part.CanTouch then part.CanTouch = false end
-    if part.CanQuery then part.CanQuery = false end
-    if part.Name ~= "HumanoidRootPart" and part.LocalTransparencyModifier < 0.5 then
-        part.LocalTransparencyModifier = 0.55
-    end
-end
-
-local function restorePartFromInvis(part)
-    if not part or not part.Parent then return end
-    local flags = origInvisFlags[part]
-    if flags then
-        pcall(function()
-            if part.CanTouch ~= flags.canTouch then part.CanTouch = flags.canTouch end
-            if part.CanQuery ~= flags.canQuery then part.CanQuery = flags.canQuery end
-        end)
-    end
-    if part.Name ~= "HumanoidRootPart" and part.LocalTransparencyModifier ~= 0 then
-        pcall(function() part.LocalTransparencyModifier = 0 end)
-    end
-end
-
-local function refreshInvisibleVisualsAndHitbox()
-    if S.invisibleEnabled then
-        for part in pairs(cachedCharParts) do
-            if part.Parent then applyInvisToPart(part) end
-        end
-        for decal in pairs(cachedCharDecals) do
-            if decal.Parent then pcall(function() decal.LocalTransparencyModifier = 0.55 end) end
-        end
-    else
-        for part in pairs(cachedCharParts) do
-            restorePartFromInvis(part)
-        end
-        for decal in pairs(cachedCharDecals) do
-            if decal.Parent then pcall(function() decal.LocalTransparencyModifier = 0 end) end
-        end
-        table.clear(origInvisFlags)
-    end
-end
-F.refreshInvisible = refreshInvisibleVisualsAndHitbox
-
 local function disableCharCollision(part)
     if not part or not part:IsA("BasePart") then return end
     if F.recordOrigPartProps then F.recordOrigPartProps(part) end
@@ -139,23 +88,10 @@ local function restoreCharCollisionIfFree()
     end
 end
 
-local function attachHumanoidStateGuard(hum)
-    if not hum then return end
-    table.insert(charCacheConns, track(hum.StateChanged:Connect(function(_, newState)
-        if S.invisibleEnabled and (newState == Enum.HumanoidStateType.Ragdoll or newState == Enum.HumanoidStateType.FallingDown) then
-            pcall(function()
-                hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-            end)
-        end
-    end)))
-end
-
 local function bindCharacterParts(chr)
     for _, c in ipairs(charCacheConns) do pcall(function() c:Disconnect() end) end
     table.clear(charCacheConns)
     table.clear(cachedCharParts)
-    table.clear(cachedCharDecals)
-    table.clear(origInvisFlags)
 
     if not chr then return end
 
@@ -164,36 +100,21 @@ local function bindCharacterParts(chr)
             cachedCharParts[v] = true
             if F.recordOrigPartProps then F.recordOrigPartProps(v) end
             if origPartCollide[v] == nil then origPartCollide[v] = v.CanCollide end
-            if S.invisibleEnabled then applyInvisToPart(v) end
             if S.noclipEnabled or S.bodyLockActive then disableCharCollision(v) end
-        elseif v:IsA("Decal") then
-            cachedCharDecals[v] = true
-            if S.invisibleEnabled then pcall(function() v.LocalTransparencyModifier = 0.55 end) end
         end
     end
-
-    local hum = chr:FindFirstChildOfClass("Humanoid")
-    if hum then attachHumanoidStateGuard(hum) end
 
     table.insert(charCacheConns, track(chr.DescendantAdded:Connect(function(v)
         if v:IsA("BasePart") then
             cachedCharParts[v] = true
             if F.recordOrigPartProps then F.recordOrigPartProps(v) end
             if origPartCollide[v] == nil then origPartCollide[v] = v.CanCollide end
-            if S.invisibleEnabled then applyInvisToPart(v) end
             if S.noclipEnabled or S.bodyLockActive then disableCharCollision(v) end
-        elseif v:IsA("Decal") then
-            cachedCharDecals[v] = true
-            if S.invisibleEnabled then pcall(function() v.LocalTransparencyModifier = 0.55 end) end
-        elseif v:IsA("Humanoid") then
-            attachHumanoidStateGuard(v)
         end
     end)))
 
     table.insert(charCacheConns, track(chr.DescendantRemoving:Connect(function(v)
         cachedCharParts[v] = nil
-        cachedCharDecals[v] = nil
-        origInvisFlags[v] = nil
         origPartCollide[v] = nil
     end)))
 end
@@ -287,23 +208,6 @@ local function syncCharacterLockState()
 end
 F.syncCharacterLockState = syncCharacterLockState
 
-F.setInvisibleState = function(state, silent)
-    state = (state == true)
-    if S.invisibleEnabled == state then return end
-    S.invisibleEnabled = state
-    if UI.invisBtn then
-        UI.invisBtn.Text = F.formatToggleText("Invisible (Anti-Hit)", state)
-    end
-    refreshInvisibleVisualsAndHitbox()
-    if not silent and F.Notify then
-        if state then
-            F.Notify("Invisible Aktif", "Hitbox & sensor serangan monster dinonaktifkan!", 2.5)
-        else
-            F.Notify("Invisible Nonaktif", "Hitbox & wujud karakter kembali normal.", 2)
-        end
-    end
-end
-
 F.setNoclipState = function(state)
     state = (state == true)
     if S.noclipEnabled == state then return end
@@ -376,7 +280,6 @@ track(S.player.CharacterAdded:Connect(function(newChar)
         S.freezeWakeTick = os.clock()
     end
     if S.airwalkEnabled then S.targetY = hrp.Position.Y; S.offset = 0 end
-    if S.invisibleEnabled then refreshInvisibleVisualsAndHitbox() end
     syncCharacterLockState()
 end))
 
@@ -408,61 +311,45 @@ local function computeFlyDirection()
 end
 
 track(Svc.RunService.RenderStepped:Connect(function(dt)
-    if not (S.invisibleEnabled or (S.speedEnabled and S.cframeSpeedBypass) or S.antiVoidEnabled) then
+    if not ((S.speedEnabled and S.cframeSpeedBypass) or S.antiVoidEnabled) then
+        return
+    end
+    if S.bodyLockActive or S.isTeleportingBypass then
         return
     end
 
     local safeDt = math.clamp(dt, 0.0005, 0.2)
     local myHrp = F.getHRP(S.player)
+    if not myHrp or not S.hum then return end
 
-    if S.invisibleEnabled then
-        for part in pairs(cachedCharParts) do
-            if part.Parent and part.Name ~= "HumanoidRootPart" and part.LocalTransparencyModifier < 0.5 then
-                part.LocalTransparencyModifier = 0.55
-            end
+    if S.speedEnabled and S.cframeSpeedBypass and S.hum.MoveDirection.Magnitude > 0 and not S.flyEnabled then
+        local baseSpd = (S.hum.WalkSpeed > 0) and S.hum.WalkSpeed or (S.defaultWalkSpeed or 16)
+        local extraSpd = math.max(0, S.realWalkSpeed - baseSpd)
+        if extraSpd > 0 then
+            myHrp.CFrame = myHrp.CFrame + (S.hum.MoveDirection * extraSpd * safeDt)
         end
     end
 
-    if not S.bodyLockActive and not S.isTeleportingBypass then
-        if S.speedEnabled and S.cframeSpeedBypass and myHrp and S.hum and S.hum.MoveDirection.Magnitude > 0 and not S.flyEnabled then
-            local baseSpd = (S.hum.WalkSpeed > 0) and S.hum.WalkSpeed or (S.defaultWalkSpeed or 16)
-            local extraSpd = math.max(0, S.realWalkSpeed - baseSpd)
-            if extraSpd > 0 then
-                myHrp.CFrame = myHrp.CFrame + (S.hum.MoveDirection * extraSpd * safeDt)
-            end
+    if S.antiVoidEnabled then
+        if S.hum.FloorMaterial ~= Enum.Material.Air then
+            S.lastSafePosition = myHrp.CFrame
         end
-
-        if S.antiVoidEnabled and myHrp and S.hum then
-            if S.hum.FloorMaterial ~= Enum.Material.Air then
-                S.lastSafePosition = myHrp.CFrame
+        if myHrp.Position.Y < (Svc.Workspace.FallenPartsDestroyHeight + 55) then
+            myHrp.AssemblyLinearVelocity = Vector3.zero
+            local safeCF = S.lastSafePosition and (S.lastSafePosition + Vector3.new(0, 4, 0)) or (myHrp.CFrame + Vector3.new(0, 100, 0))
+            myHrp.CFrame = safeCF
+            if S.freezeEnabled then
+                S.freezeCFrame = safeCF
+                S.freezeWakeTick = os.clock()
             end
-            if myHrp.Position.Y < (Svc.Workspace.FallenPartsDestroyHeight + 55) then
-                myHrp.AssemblyLinearVelocity = Vector3.zero
-                local safeCF = S.lastSafePosition and (S.lastSafePosition + Vector3.new(0, 4, 0)) or (myHrp.CFrame + Vector3.new(0, 100, 0))
-                myHrp.CFrame = safeCF
-                if S.freezeEnabled then
-                    S.freezeCFrame = safeCF
-                    S.freezeWakeTick = os.clock()
-                end
-                F.Notify("Anti-Void", "Kamu diselamatkan dari Void!", 2)
-            end
+            F.Notify("Anti-Void", "Kamu diselamatkan dari Void!", 2)
         end
     end
 end))
 
 track(Svc.RunService.Stepped:Connect(function(_, stepDt)
-    if not (S.invisibleEnabled or S.noclipEnabled or S.bodyLockActive or S.airwalkEnabled) then
+    if not (S.noclipEnabled or S.bodyLockActive or S.airwalkEnabled) then
         return
-    end
-
-    if S.invisibleEnabled then
-        for part in pairs(cachedCharParts) do
-            if part.Parent then
-                if F.recordOrigPartProps then F.recordOrigPartProps(part) end
-                if part.CanTouch then part.CanTouch = false end
-                if part.CanQuery then part.CanQuery = false end
-            end
-        end
     end
 
     if S.noclipEnabled or S.bodyLockActive then
@@ -558,7 +445,6 @@ end))
 
 local function cleanupPlayerPhysics()
     setRotationLockBound(false)
-    if S.invisibleEnabled then pcall(F.setInvisibleState, false, true) end
     if S.noclipEnabled then pcall(F.setNoclipState, false) end
     if S.freezeEnabled or S.bodyLockActive or inputFreezeApplied then
         S.freezeEnabled = false
