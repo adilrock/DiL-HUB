@@ -9,7 +9,6 @@ S.cpPositions = S.cpPositions or {}
 S.cpPaths = S.cpPaths or {}
 S.cpScores = S.cpScores or {}
 S.cpLabels = S.cpLabels or {}
-S.cpTouchParts = S.cpTouchParts or setmetatable({}, { __mode = "v" })
 
 local HAZARD_KEYWORDS = {
     "kill", "lava", "laser", "trap", "damage", "dmg", "hurt", "dead", "death",
@@ -121,18 +120,18 @@ local function getBestPartFromObject(obj)
     return nil
 end
 
-local function extractCFrameAndPart(obj)
+local function extractCFrame(obj)
     local part = getBestPartFromObject(obj)
     if part then
         local offsetY = math.clamp(part.Size.Y * 0.5, 0.5, 4.5) + 3.0
-        return CFrame.new(part.Position + Vector3.new(0, offsetY, 0)), part
+        return CFrame.new(part.Position + Vector3.new(0, offsetY, 0))
     elseif obj and obj:IsA("Model") and not isMultiCPContainer(obj) and not isHazardOrTrapPart(obj) then
         local ok, pivotCF = pcall(function() return obj:GetPivot() end)
         if ok and pivotCF and pivotCF.Position.Magnitude > 1 and pivotCF.Position.Magnitude < 50000 then
-            return CFrame.new(pivotCF.Position + Vector3.new(0, 3.5, 0)), nil
+            return CFrame.new(pivotCF.Position + Vector3.new(0, 3.5, 0))
         end
     end
-    return nil, nil
+    return nil
 end
 
 local function parseCPNumberFromText(rawText, allowPureNumber)
@@ -200,76 +199,6 @@ local function resolveCPNumberFromHierarchy(obj, inCPFolder)
     return nil, 0
 end
 
-local function resolveSafeCPTouchPart(cpNum, cpPos)
-    local cached = S.cpTouchParts and S.cpTouchParts[cpNum]
-    if cached and cached.Parent and not isHazardOrTrapPart(cached) and not isSignboardOrGuiPart(cached) then
-        if cached:FindFirstChildOfClass("TouchTransmitter") and (cached.Position - cpPos).Magnitude <= 14 then
-            return cached
-        end
-        local mdl = cached.Parent
-        if mdl and mdl ~= Svc.Workspace and not isMultiCPContainer(mdl) and not isHazardOrTrapPart(mdl) then
-            for _, sib in ipairs(mdl:GetDescendants()) do
-                if sib:IsA("BasePart") and sib:FindFirstChildOfClass("TouchTransmitter")
-                    and not isHazardOrTrapPart(sib) and not isSignboardOrGuiPart(sib)
-                    and (sib.Position - cpPos).Magnitude <= 12 then
-                    S.cpTouchParts[cpNum] = sib
-                    return sib
-                end
-            end
-        end
-    end
-
-    local footCenter = cpPos - Vector3.new(0, 2.5, 0)
-    local okSpatial, nearby = pcall(function()
-        return Svc.Workspace:GetPartBoundsInRadius(footCenter, 6.5)
-    end)
-    if not okSpatial or type(nearby) ~= "table" then return nil end
-
-    local isSummitSlot = (S.cpLabels and S.cpLabels[cpNum] == "SUMMIT")
-    local bestPart, bestScore = nil, -1
-
-    for _, part in ipairs(nearby) do
-        if part and part:IsA("BasePart") and part.Parent
-            and part:FindFirstChildOfClass("TouchTransmitter")
-            and not isInsidePlayerCharacter(part)
-            and not isSignboardOrGuiPart(part)
-            and not isHazardOrTrapPart(part) then
-
-            local inFolder = isInsideCheckpointContainer(part)
-            local authScore = 0
-
-            if part:IsA("SpawnLocation") then authScore = authScore + 80 end
-            if inFolder then authScore = authScore + 70 end
-
-            local matchedNum = resolveCPNumberFromHierarchy(part, inFolder)
-            if matchedNum == cpNum then
-                authScore = authScore + 95
-            elseif isSummitSlot and (isSummitText(part.Name) or (part.Parent and isSummitText(part.Parent.Name))) then
-                authScore = authScore + 95
-            end
-
-            if part.CanCollide and part.Transparency < 0.95 then
-                authScore = authScore + 40
-            end
-
-            if authScore >= 40 then
-                local distPenalty = (part.Position - footCenter).Magnitude * 4
-                local finalScore = authScore - distPenalty
-                if finalScore > bestScore then
-                    bestScore = finalScore
-                    bestPart = part
-                end
-            end
-        end
-    end
-
-    if bestPart then
-        S.cpTouchParts[cpNum] = bestPart
-    end
-    return bestPart
-end
-F.resolveSafeCPTouchPart = resolveSafeCPTouchPart
-
 local function processObjectBatch(objectList, yieldStep)
     local rawCandidates = {}
     local step = yieldStep or 1200
@@ -284,16 +213,16 @@ local function processObjectBatch(objectList, yieldStep)
                 local parentObj = obj.Parent
                 local partTarget = (parentObj and parentObj:IsA("Attachment")) and parentObj.Parent or parentObj
                 if partTarget and (partTarget:IsA("BasePart") or partTarget:IsA("Model")) and not isMultiCPContainer(partTarget) and not isHazardOrTrapPart(partTarget) then
-                    local cf, bestPart = extractCFrameAndPart(partTarget)
+                    local cf = extractCFrame(partTarget)
                     if cf then
                         if isSummitText(obj.ObjectText) or isSummitText(obj.ActionText) or isSummitText(partTarget.Name) then
-                            table.insert(rawCandidates, { cpNum = 999, cf = cf, part = bestPart, score = 220, path = partTarget:GetFullName(), isSummit = true })
+                            table.insert(rawCandidates, { cpNum = 999, cf = cf, score = 220, path = partTarget:GetFullName(), isSummit = true })
                         else
                             local cpNum, sc = parseCPNumberFromText(obj.ObjectText, false)
                             if not cpNum then cpNum, sc = parseCPNumberFromText(obj.ActionText, false) end
                             if not cpNum then cpNum, sc = resolveCPNumberFromHierarchy(partTarget, isInsideCheckpointContainer(partTarget)) end
                             if cpNum then
-                                table.insert(rawCandidates, { cpNum = cpNum, cf = cf, part = bestPart, score = sc + 100, path = partTarget:GetFullName(), isSummit = false })
+                                table.insert(rawCandidates, { cpNum = cpNum, cf = cf, score = sc + 100, path = partTarget:GetFullName(), isSummit = false })
                             end
                         end
                     end
@@ -304,16 +233,16 @@ local function processObjectBatch(objectList, yieldStep)
                 local cpNum, baseScore = resolveCPNumberFromHierarchy(obj, inCPFolder)
                 if cpNum then
                     if inCPFolder or bonus >= 55 or baseScore >= 92 then
-                        local cf, bestPart = extractCFrameAndPart(obj)
+                        local cf = extractCFrame(obj)
                         if cf then
                             local directPartBonus = obj:IsA("BasePart") and 20 or 0
-                            table.insert(rawCandidates, { cpNum = cpNum, cf = cf, part = bestPart, score = baseScore + bonus + directPartBonus, path = obj:GetFullName(), isSummit = false })
+                            table.insert(rawCandidates, { cpNum = cpNum, cf = cf, score = baseScore + bonus + directPartBonus, path = obj:GetFullName(), isSummit = false })
                         end
                     end
                 elseif isSummitText(obj.Name) and (inCPFolder or bonus >= 50) then
-                    local cf, bestPart = extractCFrameAndPart(obj)
+                    local cf = extractCFrame(obj)
                     if cf then
-                        table.insert(rawCandidates, { cpNum = 999, cf = cf, part = bestPart, score = 190 + bonus, path = obj:GetFullName(), isSummit = true })
+                        table.insert(rawCandidates, { cpNum = 999, cf = cf, score = 190 + bonus, path = obj:GetFullName(), isSummit = true })
                     end
                 end
             end
@@ -362,7 +291,6 @@ local function processObjectBatch(objectList, yieldStep)
             S.cpScores[cpNum] = cand.score
             S.cpPaths[cpNum] = cand.path
             S.cpLabels[cpNum] = "CP " .. cpNum
-            if cand.part then S.cpTouchParts[cpNum] = cand.part end
             updatedAny = true
         end
     end
@@ -386,7 +314,6 @@ local function processObjectBatch(objectList, yieldStep)
         S.cpScores[summitIdx] = bestSummit.score
         S.cpPaths[summitIdx] = bestSummit.path
         S.cpLabels[summitIdx] = "SUMMIT"
-        if bestSummit.part then S.cpTouchParts[summitIdx] = bestSummit.part end
         if summitIdx > maxIndex then
             maxIndex = summitIdx
         end
@@ -420,7 +347,6 @@ F.pruneClusteredCPs = function()
         S.cpScores[k] = nil
         S.cpPaths[k] = nil
         S.cpLabels[k] = nil
-        S.cpTouchParts[k] = nil
     end
 end
 
@@ -449,13 +375,6 @@ F.tpToCheckpoint = function(cpNum)
         local destCF = CFrame.new(targetCF.Position + Vector3.new(jx, 0, jz)) * CFrame.fromEulerAnglesYXZ(0, curYaw, 0)
         if not F.smartTeleport(destCF) then
             return false
-        end
-
-        if S.invisibleEnabled and F.fireSafeTouch then
-            local safePart = resolveSafeCPTouchPart(cpNum, targetCF.Position)
-            if safePart then
-                pcall(F.fireSafeTouch, safePart)
-            end
         end
 
         local p = targetCF.Position
