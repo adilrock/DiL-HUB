@@ -4,9 +4,10 @@ if not Hub then return end
 
 local Svc, S, THEME, UI, F = Hub.Services, Hub.State, Hub.THEME, Hub.UI, Hub.Funcs
 local track = F.TrackConn or function(c) return c end
-local playerPage = UI.playerPage or F.registerTab("PLAYER", 424)
+local playerPage = UI.playerPage or F.registerTab("PLAYER", 390)
 
-playerPage.CanvasSize = UDim2.new(0, 0, 0, 424)
+playerPage.CanvasSize = UDim2.new(0, 0, 0, 390)
+UI.invisBtn = nil
 
 local activeTouches = setmetatable({}, { __mode = "k" })
 local heldJumpTouch = nil
@@ -60,15 +61,7 @@ flyBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-local invisBtn = F.createButton(playerPage, F.formatToggleText("Invisible (Anti-Hit)", S.invisibleEnabled == true), 166)
-UI.invisBtn = invisBtn
-invisBtn.MouseButton1Click:Connect(function()
-    if F.setInvisibleState then
-        F.setInvisibleState(not S.invisibleEnabled, false)
-    end
-end)
-
-local noclipBtn = F.createButton(playerPage, F.formatToggleText("NoClip", S.noclipEnabled == true), 200)
+local noclipBtn = F.createButton(playerPage, F.formatToggleText("NoClip", S.noclipEnabled == true), 166)
 UI.noclipBtn = noclipBtn
 noclipBtn.MouseButton1Click:Connect(function()
     if F.setNoclipState then
@@ -76,7 +69,7 @@ noclipBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-local freezeBtn = F.createButton(playerPage, F.formatToggleText("Freeze Player", S.freezeEnabled == true), 234)
+local freezeBtn = F.createButton(playerPage, F.formatToggleText("Freeze Player", S.freezeEnabled == true), 200)
 UI.freezeBtn = freezeBtn
 freezeBtn.MouseButton1Click:Connect(function()
     if F.setFreezeState then
@@ -84,7 +77,7 @@ freezeBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-local jumpBtn = F.createButton(playerPage, F.formatToggleText("Inf Jump", S.infJumpEnabled == true), 268)
+local jumpBtn = F.createButton(playerPage, F.formatToggleText("Inf Jump", S.infJumpEnabled == true), 234)
 jumpBtn.MouseButton1Click:Connect(function()
     S.infJumpEnabled = not S.infJumpEnabled
     jumpBtn.Text = F.formatToggleText("Inf Jump", S.infJumpEnabled)
@@ -97,7 +90,7 @@ jumpBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-local airBtn = F.createButton(playerPage, F.formatToggleText("Air Walk", S.airwalkEnabled == true), 302)
+local airBtn = F.createButton(playerPage, F.formatToggleText("Air Walk", S.airwalkEnabled == true), 268)
 
 local function createHeightStepButton(isIncrease, labelText, xScale, yPos)
     local b = Instance.new("TextButton", playerPage)
@@ -163,8 +156,8 @@ local function createHeightStepButton(isIncrease, labelText, xScale, yPos)
     return b
 end
 
-local airDecBtn = createHeightStepButton(false, "Decrease", 0.05, 336)
-local airIncBtn = createHeightStepButton(true, "Increase", 0.52, 336)
+local airDecBtn = createHeightStepButton(false, "Decrease", 0.05, 302)
+local airIncBtn = createHeightStepButton(true, "Increase", 0.52, 302)
 
 airBtn.MouseButton1Click:Connect(function()
     S.airwalkEnabled = not S.airwalkEnabled
@@ -210,12 +203,12 @@ F.applyAirWalkFloorClamp = function(myHrp)
 end
 
 local emoteLabel = Instance.new("TextLabel", playerPage)
-emoteLabel.Size = UDim2.new(0.9, 0, 0, 16); emoteLabel.Position = UDim2.new(0.05, 0, 0, 370)
+emoteLabel.Size = UDim2.new(0.9, 0, 0, 16); emoteLabel.Position = UDim2.new(0.05, 0, 0, 336)
 emoteLabel.Text = "EMOTE SPEED: 1x"; emoteLabel.TextColor3 = THEME.SUBTEXT
 emoteLabel.Font = Enum.Font.GothamBold; emoteLabel.TextSize = 10; emoteLabel.BackgroundTransparency = 1
 
 local emoteSlider = Instance.new("Frame", playerPage)
-emoteSlider.Size = UDim2.new(0.9, 0, 0, 26); emoteSlider.Position = UDim2.new(0.05, 0, 0, 388)
+emoteSlider.Size = UDim2.new(0.9, 0, 0, 26); emoteSlider.Position = UDim2.new(0.05, 0, 0, 354)
 emoteSlider.BackgroundColor3 = THEME.CARD; Instance.new("UICorner", emoteSlider)
 
 local speedBtns = {}
