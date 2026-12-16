@@ -4,170 +4,276 @@ if not Hub then return end
 
 local Svc, S, THEME, UI, F = Hub.Services, Hub.State, Hub.THEME, Hub.UI, Hub.Funcs
 local track = F.TrackConn or function(c) return c end
-local miscPage = UI.miscPage or F.registerTab("MISC", 524)
 
-miscPage.CanvasSize = UDim2.new(0, 0, 0, 524)
+local miscPage = UI.miscPage or F.registerTab("MISC", 486)
+UI.miscPage = miscPage
+miscPage.CanvasSize = UDim2.new(0, 0, 0, 486)
 
-S.adminGuardMode = S.adminGuardMode or "Notify"
+if S.farClickEnabled == nil then S.farClickEnabled = false end
 if S.antiAFK == nil then S.antiAFK = true end
+if not S.adminGuardMode then S.adminGuardMode = "Notify" end
 
-local stealthZoomDist = math.random(1380, 1840) + (math.random(11, 89) / 100)
-local stealthFogDist = math.random(28500, 36500)
-local applyingZoomGuard = false
+local fireProxPrompt = (type(fireproximityprompt) == "function" and fireproximityprompt) or nil
+local copyClip = (type(setclipboard) == "function" and setclipboard)
+    or (type(toclipboard) == "function" and toclipboard) or nil
 
-local chatSpyToggleBtn = F.createButton(miscPage, F.formatToggleText("💬 Chat Filter Box", S.chatSpyVisible == true), 8)
-UI.chatSpyToggleBtn = chatSpyToggleBtn
+local function createHalfButton(label, xScale, yPos, bgColor)
+    local b = Instance.new("TextButton", miscPage)
+    b.Size = UDim2.new(0.43, 0, 0, 28)
+    b.Position = UDim2.new(xScale, 0, 0, yPos)
+    b.BackgroundColor3 = bgColor or THEME.CARD
+    b.Text = label
+    b.TextColor3 = THEME.TEXT or Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 10
+    b.AutoButtonColor = true
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    local st = Instance.new("UIStroke", b)
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    st.Color = Color3.new(1, 1, 1)
+    st.Thickness = 1
+    st.Transparency = 0.86
+    return b
+end
 
-local espToggleBtn = F.createButton(miscPage, F.formatToggleText("ESP Player", S.espEnabled == true), 42)
-UI.espToggleBtn = espToggleBtn
+-- 1. Chat Filter Box
+local chatSpyBtn = F.createButton(miscPage, F.formatToggleText("💬 Chat Filter Box", S.chatSpyVisible == true), 8)
+UI.chatSpyBtn = chatSpyBtn
 
-local freecamToggleBtn = F.createButton(miscPage, F.formatToggleText("🎥 Freecam Mode", S.freecamEnabled == true), 76)
-UI.freecamToggleBtn = freecamToggleBtn
+local function syncChatSpyBtn()
+    if chatSpyBtn and chatSpyBtn.Parent then
+        chatSpyBtn.Text = F.formatToggleText("💬 Chat Filter Box", S.chatSpyVisible == true)
+    end
+end
+F.syncChatSpyBtn = syncChatSpyBtn
 
-F.createSlider(miscPage, "Freecam Speed", 108, 124, 15, 200, S.freecamSpeed or 48, function(val)
-    S.freecamSpeed = val
+if UI.chatWindow then
+    track(UI.chatWindow:GetPropertyChangedSignal("Visible"):Connect(function()
+        S.chatSpyVisible = (UI.chatWindow.Visible == true)
+        syncChatSpyBtn()
+    end))
+end
+
+chatSpyBtn.MouseButton1Click:Connect(function()
+    local nextVis = not (S.chatSpyVisible == true)
+    if F.setChatSpyVisible then
+        F.setChatSpyVisible(nextVis)
+    elseif F.toggleChatSpy then
+        F.toggleChatSpy()
+    else
+        S.chatSpyVisible = nextVis
+        if UI.chatWindow then
+            UI.chatWindow.Visible = nextVis
+            if nextVis and F.clampGuiToViewport then F.clampGuiToViewport(UI.chatWindow) end
+        end
+        if nextVis and F.refreshChatDisplay then pcall(F.refreshChatDisplay) end
+    end
+    syncChatSpyBtn()
 end)
 
-local adminGuardBtn = F.createButton(miscPage, "🛡️ Admin Guard: " .. tostring(S.adminGuardMode), 142)
-UI.adminGuardBtn = adminGuardBtn
+-- 2. ESP Player
+local espBtn = F.createButton(miscPage, F.formatToggleText("👁️ ESP Player", S.espEnabled == true), 42)
+UI.espBtn = espBtn
 
-local fbBtn = F.createButton(miscPage, F.formatToggleText("Fullbright & No Fog", S.fullbrightEnabled == true), 176)
-local zoomBtn = F.createButton(miscPage, F.formatToggleText("Infinite Zoom", S.infZoomEnabled == true), 210)
-local antiVoidBtn = F.createButton(miscPage, F.formatToggleText("Anti-Void Protection", S.antiVoidEnabled == true), 244)
-local insBtn = F.createButton(miscPage, F.formatToggleText("Instant Interact", S.instantEnabled == true), 278)
+espBtn.MouseButton1Click:Connect(function()
+    local nextEsp = not (S.espEnabled == true)
+    if F.setEspState then
+        F.setEspState(nextEsp)
+    elseif F.toggleEsp then
+        F.toggleEsp()
+    else
+        S.espEnabled = nextEsp
+        if F.refreshEsp then pcall(F.refreshEsp)
+        elseif F.updateAllEsp then pcall(F.updateAllEsp) end
+    end
+    espBtn.Text = F.formatToggleText("👁️ ESP Player", S.espEnabled == true)
+end)
 
-local afkBtn = F.createButton(miscPage, F.formatToggleText("Anti-AFK", S.antiAFK ~= false), 312)
-UI.afkBtn = afkBtn
+-- 3. Fullbright & No Fog
+local fullbrightBtn = F.createButton(miscPage, F.formatToggleText("☀️ Fullbright & No Fog", S.fullbrightEnabled == true), 76)
+UI.fullbrightBtn = fullbrightBtn
 
-local fpsBtn = F.createButton(miscPage, F.formatToggleText("🥔 Boost FPS (Potato)", S.fpsBoosted == true), 346)
-UI.fpsBtn = fpsBtn
+local applyingFb = false
+local FB_AMBIENT = Color3.fromRGB(178, 178, 178)
 
-local respawnBtn = F.createButton(miscPage, "💀 Respawn", 380, THEME.DANGER)
-respawnBtn.Size = UDim2.new(0.43, 0, 0, 28)
-respawnBtn.Position = UDim2.new(0.05, 0, 0, 380)
+local function enforceFullbrightProps()
+    if applyingFb or not S.fullbrightEnabled or Hub.Alive == false then return end
+    applyingFb = true
+    pcall(function()
+        if Svc.Lighting.Brightness ~= 2 then Svc.Lighting.Brightness = 2 end
+        if Svc.Lighting.ClockTime ~= 14 then Svc.Lighting.ClockTime = 14 end
+        if Svc.Lighting.FogStart ~= 0 then Svc.Lighting.FogStart = 0 end
+        if Svc.Lighting.FogEnd < 100000 then Svc.Lighting.FogEnd = 100000 end
+        if Svc.Lighting.GlobalShadows ~= false then Svc.Lighting.GlobalShadows = false end
+        if Svc.Lighting.OutdoorAmbient ~= FB_AMBIENT then Svc.Lighting.OutdoorAmbient = FB_AMBIENT end
+    end)
+    applyingFb = false
+end
 
-local rejoinBtn = F.createButton(miscPage, "🔄 Rejoin", 380, THEME.PRIMARY)
-rejoinBtn.Size = UDim2.new(0.43, 0, 0, 28)
-rejoinBtn.Position = UDim2.new(0.52, 0, 0, 380)
+track(Svc.Lighting.LightingChanged:Connect(function()
+    if S.fullbrightEnabled then enforceFullbrightProps() end
+end))
 
-local hopBtn = F.createButton(miscPage, "🌐 Hop Normal", 414, THEME.PRIMARY)
-hopBtn.Size = UDim2.new(0.43, 0, 0, 28)
-hopBtn.Position = UDim2.new(0.05, 0, 0, 414)
-
-local lowHopBtn = F.createButton(miscPage, "🔉 Low Server", 414, THEME.PURPLE)
-lowHopBtn.Size = UDim2.new(0.43, 0, 0, 28)
-lowHopBtn.Position = UDim2.new(0.52, 0, 0, 414)
-
-local copyIdBtn = F.createButton(miscPage, "📋 Copy JobId / Server ID", 448, THEME.CARD_ROW)
-local panicBtn = F.createButton(miscPage, "🚨 Panic Unload [End]", 482, THEME.DANGER)
-
-chatSpyToggleBtn.MouseButton1Click:Connect(function()
-    S.chatSpyVisible = not S.chatSpyVisible
-    if UI.chatWindow then
-        UI.chatWindow.Visible = S.chatSpyVisible
-        if S.chatSpyVisible and F.clampGuiToViewport then
-            F.clampGuiToViewport(UI.chatWindow)
+local function setFullbrightState(state, silent)
+    local want = (state == true)
+    if want and not S.fullbrightEnabled then
+        S.origLighting = S.origLighting or {}
+        S.origLighting.Brightness = Svc.Lighting.Brightness
+        S.origLighting.ClockTime = Svc.Lighting.ClockTime
+        S.origLighting.FogStart = Svc.Lighting.FogStart
+        S.origLighting.FogEnd = Svc.Lighting.FogEnd
+        S.origLighting.OutdoorAmbient = Svc.Lighting.OutdoorAmbient
+        if not S.fpsBoosted then
+            S.origLighting.GlobalShadows = Svc.Lighting.GlobalShadows
         end
     end
-    if S.chatSpyVisible and F.showChatBackground then
-        F.showChatBackground()
+    S.fullbrightEnabled = want
+    if fullbrightBtn and fullbrightBtn.Parent then
+        fullbrightBtn.Text = F.formatToggleText("☀️ Fullbright & No Fog", want)
     end
-    chatSpyToggleBtn.Text = F.formatToggleText("💬 Chat Filter Box", S.chatSpyVisible)
-end)
-
-espToggleBtn.MouseButton1Click:Connect(function()
-    if F.setESPState then
-        F.setESPState(not S.espEnabled)
-    else
-        S.espEnabled = not S.espEnabled
-        espToggleBtn.Text = F.formatToggleText("ESP Player", S.espEnabled)
-        if F.updateESP then F.updateESP() end
-    end
-end)
-
-freecamToggleBtn.MouseButton1Click:Connect(function()
-    if F.setFreecamState then
-        F.setFreecamState(not S.freecamEnabled)
-    else
-        F.Notify("Freecam Mode", "Modul Freecam belum dimuat!", 2.5)
-    end
-end)
-
-adminGuardBtn.MouseButton1Click:Connect(function()
-    if F.cycleAdminGuardMode then
-        F.cycleAdminGuardMode()
-    end
-end)
-
-fbBtn.MouseButton1Click:Connect(function()
-    if not S.fullbrightEnabled then
-        S.origLighting = {
-            Brightness = Svc.Lighting.Brightness,
-            ClockTime = Svc.Lighting.ClockTime,
-            FogEnd = Svc.Lighting.FogEnd,
-            FogStart = Svc.Lighting.FogStart,
-            GlobalShadows = S.fpsBoosted and (S.origLighting and S.origLighting.GlobalShadows) or Svc.Lighting.GlobalShadows,
-            OutdoorAmbient = Svc.Lighting.OutdoorAmbient
-        }
-    end
-    S.fullbrightEnabled = not S.fullbrightEnabled
-    fbBtn.Text = F.formatToggleText("Fullbright & No Fog", S.fullbrightEnabled)
-    if S.fullbrightEnabled then
-        pcall(function()
-            Svc.Lighting.Brightness = 2
-            Svc.Lighting.ClockTime = 14
-            Svc.Lighting.FogEnd = stealthFogDist
-            Svc.Lighting.GlobalShadows = false
-            Svc.Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
-        end)
-    else
+    if want then
+        enforceFullbrightProps()
+    elseif S.origLighting then
+        applyingFb = true
         pcall(function()
             Svc.Lighting.Brightness = S.origLighting.Brightness
             Svc.Lighting.ClockTime = S.origLighting.ClockTime
+            if S.origLighting.FogStart ~= nil then Svc.Lighting.FogStart = S.origLighting.FogStart end
             Svc.Lighting.FogEnd = S.origLighting.FogEnd
-            if S.origLighting.FogStart ~= nil then
-                Svc.Lighting.FogStart = S.origLighting.FogStart
-            end
-            Svc.Lighting.GlobalShadows = S.fpsBoosted and false or S.origLighting.GlobalShadows
             Svc.Lighting.OutdoorAmbient = S.origLighting.OutdoorAmbient
-        end)
-    end
-    if F.syncAtmospheres then
-        pcall(F.syncAtmospheres)
-    end
-end)
-
-zoomBtn.MouseButton1Click:Connect(function()
-    if not S.infZoomEnabled and S.player.CameraMaxZoomDistance < 1000 then
-        S.defaultMaxZoom = S.player.CameraMaxZoomDistance
-    end
-    S.infZoomEnabled = not S.infZoomEnabled
-    zoomBtn.Text = F.formatToggleText("Infinite Zoom", S.infZoomEnabled)
-    local targetZoom = S.infZoomEnabled and stealthZoomDist or S.defaultMaxZoom
-    if math.abs(S.player.CameraMaxZoomDistance - targetZoom) > 0.01 then
-        applyingZoomGuard = true
-        S.player.CameraMaxZoomDistance = targetZoom
-        applyingZoomGuard = false
-    end
-end)
-
-track(S.player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(function()
-    if applyingZoomGuard or not S.infZoomEnabled then return end
-    if math.abs(S.player.CameraMaxZoomDistance - stealthZoomDist) > 1 then
-        S.defaultMaxZoom = S.player.CameraMaxZoomDistance
-        task.defer(function()
-            if Hub.Alive and S.infZoomEnabled and math.abs(S.player.CameraMaxZoomDistance - stealthZoomDist) > 0.01 then
-                applyingZoomGuard = true
-                S.player.CameraMaxZoomDistance = stealthZoomDist
-                applyingZoomGuard = false
+            if not S.fpsBoosted and S.origLighting.GlobalShadows ~= nil then
+                Svc.Lighting.GlobalShadows = S.origLighting.GlobalShadows
             end
+        end)
+        applyingFb = false
+    end
+    if F.syncAtmospheres then pcall(F.syncAtmospheres) end
+    if not silent and F.Notify then
+        F.Notify("Fullbright", want and "Pencahayaan terang & bebas kabut aktif!" or "Pencahayaan kembali normal.", 2)
+    end
+end
+F.setFullbrightState = setFullbrightState
+
+fullbrightBtn.MouseButton1Click:Connect(function()
+    setFullbrightState(not S.fullbrightEnabled, false)
+end)
+
+-- 4. Boost FPS (Potato)
+local fpsBtn = F.createButton(miscPage, F.formatToggleText("🥔 Boost FPS (Potato)", S.fpsBoosted == true), 110)
+UI.fpsBtn = fpsBtn
+
+fpsBtn.MouseButton1Click:Connect(function()
+    if F.togglePotatoFps then
+        F.togglePotatoFps(false)
+    end
+end)
+
+-- 5. Instant Interact
+local origPromptHold = setmetatable({}, { __mode = "k" })
+local instantBtn = F.createButton(miscPage, F.formatToggleText("⚡ Instant Interact", S.instantEnabled == true), 144)
+UI.instantBtn = instantBtn
+
+local function applyInstantToPrompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") then return end
+    if origPromptHold[prompt] == nil then
+        origPromptHold[prompt] = prompt.HoldDuration
+    end
+    if prompt.HoldDuration ~= 0 then
+        pcall(function() prompt.HoldDuration = 0 end)
+    end
+end
+
+local function restorePromptDurations()
+    for prompt, origDur in pairs(origPromptHold) do
+        if prompt and prompt.Parent ~= nil then
+            pcall(function() prompt.HoldDuration = origDur end)
+        end
+    end
+    table.clear(origPromptHold)
+end
+
+track(Svc.ProximityPromptService.PromptShown:Connect(function(prompt)
+    if S.instantEnabled then applyInstantToPrompt(prompt) end
+end))
+
+track(Svc.ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
+    if not S.instantEnabled or not prompt then return end
+    applyInstantToPrompt(prompt)
+    if fireProxPrompt then
+        pcall(fireProxPrompt, prompt)
+    else
+        pcall(function()
+            prompt:InputHoldBegin()
+            task.defer(function()
+                if prompt and prompt.Parent then pcall(function() prompt:InputHoldEnd() end) end
+            end)
         end)
     end
 end))
 
+instantBtn.MouseButton1Click:Connect(function()
+    S.instantEnabled = not S.instantEnabled
+    instantBtn.Text = F.formatToggleText("⚡ Instant Interact", S.instantEnabled)
+    if not S.instantEnabled then
+        restorePromptDurations()
+    end
+end)
+
+-- 6. Far Click
+local farClickBtn = F.createButton(miscPage, F.formatToggleText("Far Click", S.farClickEnabled == true), 178)
+UI.farClickBtn = farClickBtn
+
+farClickBtn.MouseButton1Click:Connect(function()
+    if F.toggleFarClick then
+        F.toggleFarClick()
+    else
+        S.farClickEnabled = not S.farClickEnabled
+        farClickBtn.Text = F.formatToggleText("Far Click", S.farClickEnabled)
+    end
+end)
+
+-- 7. Infinite Zoom
+local infZoomBtn = F.createButton(miscPage, F.formatToggleText("🔭 Infinite Zoom", S.infZoomEnabled == true), 212)
+UI.infZoomBtn = infZoomBtn
+
+local lockingZoom = false
+track(S.player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(function()
+    if lockingZoom or Hub.Alive == false then return end
+    if S.infZoomEnabled then
+        if S.player.CameraMaxZoomDistance < 100000 then
+            lockingZoom = true
+            pcall(function() S.player.CameraMaxZoomDistance = 100000 end)
+            lockingZoom = false
+        end
+    elseif S.player.CameraMaxZoomDistance > 0 then
+        S.defaultMaxZoom = S.player.CameraMaxZoomDistance
+    end
+end))
+
+infZoomBtn.MouseButton1Click:Connect(function()
+    S.infZoomEnabled = not S.infZoomEnabled
+    infZoomBtn.Text = F.formatToggleText("🔭 Infinite Zoom", S.infZoomEnabled)
+    lockingZoom = true
+    pcall(function()
+        if S.infZoomEnabled then
+            if S.player.CameraMaxZoomDistance < 99999 then
+                S.defaultMaxZoom = S.player.CameraMaxZoomDistance
+            end
+            S.player.CameraMaxZoomDistance = 100000
+        else
+            S.player.CameraMaxZoomDistance = S.defaultMaxZoom or 128
+        end
+    end)
+    lockingZoom = false
+end)
+
+-- 8. Anti-Void
+local antiVoidBtn = F.createButton(miscPage, F.formatToggleText("🛡️ Anti-Void", S.antiVoidEnabled == true), 246)
+UI.antiVoidBtn = antiVoidBtn
+
 antiVoidBtn.MouseButton1Click:Connect(function()
     S.antiVoidEnabled = not S.antiVoidEnabled
-    antiVoidBtn.Text = F.formatToggleText("Anti-Void Protection", S.antiVoidEnabled)
+    antiVoidBtn.Text = F.formatToggleText("🛡️ Anti-Void", S.antiVoidEnabled)
     if S.antiVoidEnabled then
         local myHrp = F.getHRP(S.player)
         if myHrp and S.hum and S.hum.FloorMaterial ~= Enum.Material.Air then
@@ -176,123 +282,157 @@ antiVoidBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-local hasFirePrompt = (type(fireproximityprompt) == "function")
-local origPromptHold = setmetatable({}, { __mode = "k" })
+-- 9. Anti-AFK
+local antiAfkBtn = F.createButton(miscPage, F.formatToggleText("💤 Anti-AFK", S.antiAFK ~= false), 280)
+UI.antiAfkBtn = antiAfkBtn
 
-local function restoreModifiedPrompts()
-    for prompt, origDur in pairs(origPromptHold) do
-        if prompt and prompt.Parent then
-            pcall(function() prompt.HoldDuration = origDur end)
-        end
-    end
-    table.clear(origPromptHold)
-end
-
-insBtn.MouseButton1Click:Connect(function()
-    S.instantEnabled = not S.instantEnabled
-    insBtn.Text = F.formatToggleText("Instant Interact", S.instantEnabled)
-    if not S.instantEnabled then
-        restoreModifiedPrompts()
-    end
-end)
-
-track(Svc.ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
-    if not S.instantEnabled or not prompt or not prompt.Parent then return end
-    if hasFirePrompt then
-        task.spawn(function()
-            pcall(fireproximityprompt, prompt)
-        end)
-    else
-        local prev = origPromptHold[prompt]
-        if prev == nil then
-            prev = prompt.HoldDuration
-            origPromptHold[prompt] = prev
-        end
-        if prev and prev > 0 then
-            pcall(function() prompt.HoldDuration = 0 end)
-            task.delay(0.12, function()
-                local saved = origPromptHold[prompt]
-                origPromptHold[prompt] = nil
-                if prompt and prompt.Parent and saved and saved > 0 then
-                    pcall(function() prompt.HoldDuration = saved end)
-                end
-            end)
-        end
-    end
-end))
-
-afkBtn.MouseButton1Click:Connect(function()
+antiAfkBtn.MouseButton1Click:Connect(function()
+    local nextAfk = not (S.antiAFK ~= false)
     if F.setAntiAfkState then
-        F.setAntiAfkState(not S.antiAFK, false)
+        F.setAntiAfkState(nextAfk)
+    else
+        S.antiAFK = nextAfk
+    end
+    antiAfkBtn.Text = F.formatToggleText("💤 Anti-AFK", S.antiAFK ~= false)
+    if F.Notify then
+        F.Notify("Anti-AFK", (S.antiAFK ~= false) and "Proteksi idle 20 menit aktif (ON)" or "Anti-AFK dimatikan (OFF)", 2)
     end
 end)
 
-fpsBtn.MouseButton1Click:Connect(function()
-    if F.togglePotatoFps then
-        F.togglePotatoFps()
+-- 10. Admin Guard
+local GUARD_MODES = { "Notify", "Auto-Hop", "OFF" }
+local adminGuardBtn = F.createButton(miscPage, "🚨 Admin Guard: " .. tostring(S.adminGuardMode), 314)
+UI.adminGuardBtn = adminGuardBtn
+
+adminGuardBtn.MouseButton1Click:Connect(function()
+    if F.cycleAdminGuardMode then
+        F.cycleAdminGuardMode()
     else
-        F.Notify("Boost FPS", "Modul Potato FPS belum dimuat!", 2)
+        local curIdx = table.find(GUARD_MODES, S.adminGuardMode) or 1
+        S.adminGuardMode = GUARD_MODES[(curIdx % #GUARD_MODES) + 1]
+        if F.setAdminGuardMode then pcall(F.setAdminGuardMode, S.adminGuardMode) end
+        if S.adminGuardMode ~= "OFF" and F.scanServerAdmins then pcall(F.scanServerAdmins) end
+    end
+    adminGuardBtn.Text = "🚨 Admin Guard: " .. tostring(S.adminGuardMode)
+    if F.Notify then
+        F.Notify("Admin Guard", "Mode diubah ke: " .. tostring(S.adminGuardMode), 2)
     end
 end)
+
+-- 11. Respawn & Rejoin
+local respawnBtn = createHalfButton("🔄 Respawn", 0.05, 348, THEME.CARD)
+local rejoinBtn = createHalfButton("🔁 Rejoin", 0.52, 348, THEME.PRIMARY)
 
 respawnBtn.MouseButton1Click:Connect(function()
-    task.spawn(function()
-        if S.freecamEnabled and F.setFreecamState then
-            pcall(F.setFreecamState, false)
-        end
-        local myChar = S.player.Character
-        if myChar then
-            local myHrp = myChar:FindFirstChild("HumanoidRootPart")
-            if myHrp and myHrp.Anchored then myHrp.Anchored = false end
-            local myHum = myChar:FindFirstChildOfClass("Humanoid")
-            if myHum then
-                pcall(function() myHum.Health = 0 end)
-            end
-            F.Notify("Respawn", "Karakter berhasil di-reset!", 2)
-        end
-    end)
+    if S.freezeEnabled and F.setFreezeState then pcall(F.setFreezeState, false, true) end
+    local chr = S.player.Character
+    local hum = chr and chr:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function() hum.Health = 0 end)
+    elseif chr then
+        pcall(function() chr:BreakJoints() end)
+    end
 end)
 
 rejoinBtn.MouseButton1Click:Connect(function()
-    F.Notify("Rejoin", "Masuk kembali ke server...", 2)
+    if F.rejoinServer then
+        F.rejoinServer()
+        return
+    end
+    if F.Notify then F.Notify("Rejoin", "Memuat ulang ke server ini...", 2) end
     task.spawn(function()
-        pcall(function()
-            Svc.TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, S.player)
-        end)
+        local ok = false
+        if #tostring(game.JobId) > 0 then
+            ok = pcall(function()
+                Svc.TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, S.player)
+            end)
+        end
+        if not ok then
+            pcall(function() Svc.TeleportService:Teleport(game.PlaceId, S.player) end)
+        end
     end)
 end)
 
-hopBtn.MouseButton1Click:Connect(function()
-    if F.serverHop then
-        F.serverHop(false)
+-- 12. Hop Normal & Low Server
+local hopNormalBtn = createHalfButton("🌐 Hop Normal", 0.05, 380, THEME.CARD)
+local hopLowBtn = createHalfButton("🔉 Low Server", 0.52, 380, THEME.SECONDARY)
+
+local hoppingBusy = false
+local function fallbackServerHop(preferLow)
+    if hoppingBusy then return end
+    hoppingBusy = true
+    if F.Notify then
+        F.Notify("Server Hop", preferLow and "Mencari server sepi..." or "Mencari server publik lain...", 2.4)
+    end
+    task.spawn(function()
+        local order = preferLow and "Asc" or "Desc"
+        local path = string.format("/v1/games/%d/servers/Public?sortOrder=%s&excludeFullGames=true&limit=100", game.PlaceId, order)
+        local targetId = nil
+        for _, host in ipairs({ "https://games.roblox.com", "https://games.roproxy.com" }) do
+            local raw = F.httpGet and F.httpGet(host .. path) or nil
+            if type(raw) == "string" and #raw > 0 then
+                local okDec, decoded = pcall(function() return Svc.HttpService:JSONDecode(raw) end)
+                if okDec and type(decoded) == "table" and type(decoded.data) == "table" then
+                    local candidates = {}
+                    for _, srv in ipairs(decoded.data) do
+                        local sid = type(srv) == "table" and tostring(srv.id or "") or ""
+                        local playing = tonumber(srv and srv.playing) or 0
+                        local maxP = tonumber(srv and srv.maxPlayers) or 0
+                        if sid ~= "" and sid ~= game.JobId and playing > 0 and playing < maxP then
+                            candidates[#candidates + 1] = sid
+                            if preferLow and #candidates >= 3 then break end
+                        end
+                    end
+                    if #candidates > 0 then
+                        targetId = preferLow and candidates[1] or candidates[math.random(1, math.min(#candidates, 12))]
+                        break
+                    end
+                end
+            end
+        end
+        hoppingBusy = false
+        if targetId then
+            pcall(function()
+                Svc.TeleportService:TeleportToPlaceInstance(game.PlaceId, targetId, S.player)
+            end)
+        elseif F.Notify then
+            F.Notify("Server Hop", "Tidak menemukan server alternatif yang tersedia.", 2.5)
+        end
+    end)
+end
+
+hopNormalBtn.MouseButton1Click:Connect(function()
+    if F.serverHop then F.serverHop(false) else fallbackServerHop(false) end
+end)
+
+hopLowBtn.MouseButton1Click:Connect(function()
+    if F.serverHop then F.serverHop(true) else fallbackServerHop(true) end
+end)
+
+-- 13. Copy JobId
+local copyJobBtn = F.createButton(miscPage, "📋 Copy JobId (" .. tostring(S.serverId or "Server") .. ")", 412)
+
+copyJobBtn.MouseButton1Click:Connect(function()
+    local jid = tostring(game.JobId or "")
+    if copyClip and jid ~= "" then
+        pcall(copyClip, jid)
+        if F.Notify then F.Notify("JobId Disalin", "Server ID: " .. tostring(S.serverId), 2) end
+    elseif F.Notify then
+        F.Notify("Copy JobId", jid ~= "" and jid or "Studio / Local Server", 2.5)
     end
 end)
 
-lowHopBtn.MouseButton1Click:Connect(function()
-    if F.serverHop then
-        F.serverHop(true)
-    end
-end)
-
-copyIdBtn.MouseButton1Click:Connect(function()
-    if setclipboard then
-        pcall(function() setclipboard(tostring(game.JobId)) end)
-        F.Notify("Copied!", "Server ID disalin ke clipboard!", 2)
-    end
-end)
+-- 14. Panic Unload [End]
+local panicBtn = F.createButton(miscPage, "⚠️ Panic Unload [End]", 446, THEME.DANGER)
+local unloadingNow = false
 
 local function triggerPanicUnload()
-    if not Hub.Alive then return end
-    S.isAutoSequencing = false
-    S.antiAFK = false
-    if F.disableAfkGuards then pcall(F.disableAfkGuards) end
-    restoreModifiedPrompts()
-    if S.fpsBoosted and F.restoreFpsBoost then
-        pcall(F.restoreFpsBoost)
-    elseif F.syncAtmospheres then
-        pcall(F.syncAtmospheres)
+    if unloadingNow or not Hub.Alive then return end
+    unloadingNow = true
+    if S.farClickEnabled and F.setFarClickState then
+        pcall(F.setFarClickState, false, true)
     end
-    if F.stopSpectating then pcall(F.stopSpectating, true) end
+    restorePromptDurations()
     if Hub.Cleanup then
         pcall(Hub.Cleanup)
     end
@@ -302,25 +442,16 @@ F.triggerPanicUnload = triggerPanicUnload
 panicBtn.MouseButton1Click:Connect(triggerPanicUnload)
 
 track(Svc.UIS.InputBegan:Connect(function(input, gpe)
-    local isSim = (F.isAfkSimulating and F.isAfkSimulating()) or false
-    if not gpe and not isSim and not Svc.UIS:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.End then
+    if gpe or Svc.UIS:GetFocusedTextBox() then return end
+    if input.KeyCode == Enum.KeyCode.End then
         triggerPanicUnload()
     end
 end))
 
 track({
     Disconnect = function()
-        restoreModifiedPrompts()
+        restorePromptDurations()
     end
 })
-
-task.delay(0.5, function()
-    if env and not env.__ldr_busy then
-        env.__ui_bridge = nil
-        env.DiLHub = nil
-    end
-end)
-
-F.Notify("DiL HUB v1.0", "18-Module Super Stealth v4.3 Ready!", 3)
 
 return true
