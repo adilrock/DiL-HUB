@@ -10,7 +10,8 @@ if S.farClickEnabled == nil then S.farClickEnabled = true end
 
 for _, hk in ipairs({
   "__nc_spoof_v4", "__nc_farclick_v5", "__nc_farclick_v6", "__idx_farclick_v6",
-  "__nc_farclick_v7", "__idx_farclick_v7", "__nc_farclick_v8", "__idx_farclick_v8"
+  "__nc_farclick_v7", "__idx_farclick_v7", "__nc_farclick_v8", "__idx_farclick_v8",
+  "__nc_farclick_v81", "__idx_farclick_v81", "__nc_farclick_v82", "__idx_farclick_v82"
 }) do
   if type(env[hk]) == "table" then
     env[hk].alive = false
@@ -18,15 +19,6 @@ for _, hk in ipairs({
     env[hk].handle = nil
     env[hk].post = nil
     env[hk].handler = nil
-  end
-end
-
-for _, hk in ipairs({ "__idx_farclick_v81", "__nc_farclick_v81" }) do
-  if type(env[hk]) == "table" then
-    env[hk].alive = false
-    env[hk].active = false
-    env[hk].handle = nil
-    env[hk].post = nil
     env[hk].state = nil
   end
 end
@@ -137,6 +129,7 @@ for k in pairs(BASE_PART) do STREAM_TGT[k] = true end
 for k in pairs(PLR_STRIP) do STREAM_TGT[k] = true end
 
 local IGNORE_SCR = wset("CameraModule Popper ZoomController Poppercam BaseCamera ClassicCamera TransparencyController VehicleCamera ControlModule ClickToMoveController Animate RbxCharacterSounds Sound BubbleChat ChatScript")
+local SKIP_TOUCH_GUI_NAMES = wset("DynamicThumbstickFrame ThumbstickFrame TouchControlFrame MasterControl")
 
 local WS_PROPS = {
   ClientAnimatorThrottling = Enum.ClientAnimatorThrottlingMode.Enabled,
@@ -288,11 +281,17 @@ local far = {
   chars = {}, partChr = wmap(), chrPlr = wmap(), spoofParts = wmap(),
   incP = RaycastParams.new(), oneP = RaycastParams.new(),
   activeChr = nil, activePart = nil, activeRealPos = nil, spoofExp = 0,
+  lastInputKind = (Svc.UIS.TouchEnabled and not Svc.UIS.MouseEnabled) and "touch" or "mouse",
+  activeTouches = wmap(), lastPinchT = 0, lastTapFireT = 0,
   lastScreenPos = nil, lastScreenT = 0,
-  cacheT = 0, cacheChr = nil, cachePart = nil, cachePos = nil
+  cacheT = 0, cacheX = -9999, cacheY = -9999, cacheChr = nil, cachePart = nil, cachePos = nil
 }
 far.incP.FilterType, far.incP.IgnoreWater = Enum.RaycastFilterType.Include, true
 far.oneP.FilterType, far.oneP.IgnoreWater = Enum.RaycastFilterType.Include, true
+
+local function isTouchContext()
+  return far.lastInputKind == "touch" or (Svc.UIS.TouchEnabled and not Svc.UIS.MouseEnabled)
+end
 
 local function syncFpsBtn()
   if UI.fpsBtn and UI.fpsBtn.Parent and F.formatToggleText then
@@ -824,7 +823,25 @@ track(Svc.Players.PlayerRemoving:Connect(function(p)
   if S.farClickEnabled then task.defer(syncCharListOnly) end
 end))
 
-local function isPointInHubGui(container, sx, sy, maxA, depth)
+local function isInvisibleTouchZone(g, area, zoneLimit)
+  if SKIP_TOUCH_GUI_NAMES[g.Name] then return true end
+  if area <= zoneLimit then return false end
+  if (g.BackgroundTransparency or 1) < 0.95 then return false end
+  if g:IsA("ImageButton") or g:IsA("ImageLabel") then
+    local img = g.Image
+    if type(img) == "string" and img ~= "" and (g.ImageTransparency or 0) < 0.95 then
+      return false
+    end
+  elseif g:IsA("TextButton") or g:IsA("TextLabel") or g:IsA("TextBox") then
+    local txt = g.Text
+    if type(txt) == "string" and txt ~= "" and (g.TextTransparency or 0) < 0.95 then
+      return false
+    end
+  end
+  return true
+end
+
+local function isPointInHubGui(container, sx, sy, maxA, zoneLimit, depth)
   if not container or depth > 4 then return false end
   local kids = container:GetChildren()
   for i = 1, #kids do
@@ -837,11 +854,14 @@ local function isPointInHubGui(container, sx, sy, maxA, depth)
       local ap, as = ch.AbsolutePosition, ch.AbsoluteSize
       local area = as.X * as.Y
       local inside = sx >= ap.X and sx <= (ap.X + as.X) and sy >= ap.Y and sy <= (ap.Y + as.Y)
-      if inside and (ch:IsA("GuiButton") or ch:IsA("TextBox")) and ch.Active ~= false and area > 16 and area < maxA then
-        return true
-      elseif inside and (ch.BackgroundTransparency < 0.95 or ch.Active == true) and area >= 120 and area < maxA then
-        return true
-      elseif (not ch.ClipsDescendants or inside) and isPointInHubGui(ch, sx, sy, maxA, depth + 1) then
+      if not isInvisibleTouchZone(ch, area, zoneLimit) then
+        if inside and (ch:IsA("GuiButton") or ch:IsA("TextBox")) and ch.Active ~= false and area > 16 and area < maxA then
+          return true
+        elseif inside and (ch.BackgroundTransparency < 0.95 or ch.Active == true) and area >= 120 and area < maxA then
+          return true
+        end
+      end
+      if (not ch.ClipsDescendants or inside) and isPointInHubGui(ch, sx, sy, maxA, zoneLimit, depth + 1) then
         return true
       end
     end
@@ -849,7 +869,7 @@ local function isPointInHubGui(container, sx, sy, maxA, depth)
   return false
 end
 
-local function isOn2dUi(sx, sy)
+local function isOnHubUiOnly(sx, sy)
   for _, f in pairs({ UI.main, UI.mainFrame, UI.inspectWindow, UI.chatWindow, UI.icon, UI.minIcon, UI.fcBar, UI.freecamHud }) do
     if typeof(f) == "Instance" and f:IsA("GuiObject") and f.Parent and f.Visible then
       local ap, as = f.AbsolutePosition, f.AbsoluteSize
@@ -858,13 +878,20 @@ local function isOn2dUi(sx, sy)
   end
   local cam = Svc.Workspace.CurrentCamera or S.camera
   local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-  local maxA = math.max(1, vp.X * vp.Y) * 0.65
-  if typeof(UI.gui) == "Instance" and isPointInHubGui(UI.gui, sx, sy, maxA, 1) then
+  local vpArea = math.max(1, vp.X * vp.Y)
+  local maxA, zoneLimit = vpArea * 0.65, vpArea * 0.08
+  if typeof(UI.gui) == "Instance" and isPointInHubGui(UI.gui, sx, sy, maxA, zoneLimit, 1) then
     return true
   end
-  if typeof(UI.freecamGui) == "Instance" and isPointInHubGui(UI.freecamGui, sx, sy, maxA, 1) then
+  if typeof(UI.freecamGui) == "Instance" and isPointInHubGui(UI.freecamGui, sx, sy, maxA, zoneLimit, 1) then
     return true
   end
+  return false, maxA, zoneLimit
+end
+
+local function isOn2dUi(sx, sy)
+  local hitHub, maxA, zoneLimit = isOnHubUiOnly(sx, sy)
+  if hitHub then return true end
   local pg = S.player and S.player:FindFirstChildOfClass("PlayerGui")
   if pg and pg.GetGuiObjectsAtPosition then
     local okG, objs = pcall(function() return pg:GetGuiObjectsAtPosition(sx, sy) end)
@@ -872,8 +899,10 @@ local function isOn2dUi(sx, sy)
       for _, g in ipairs(objs) do
         if not g:FindFirstAncestorWhichIsA("BillboardGui") and not g:FindFirstAncestorWhichIsA("SurfaceGui") then
           local a = g.AbsoluteSize.X * g.AbsoluteSize.Y
-          if ((g:IsA("GuiButton") or g:IsA("TextBox")) and a < maxA) or (g.Active and g.BackgroundTransparency < 0.92 and a > 400 and a < maxA) then
-            return true
+          if not isInvisibleTouchZone(g, a, zoneLimit) then
+            if ((g:IsA("GuiButton") or g:IsA("TextBox")) and a < maxA) or (g.Active and g.BackgroundTransparency < 0.92 and a > 400 and a < maxA) then
+              return true
+            end
           end
         end
       end
@@ -963,7 +992,7 @@ local function getRayConePerStud()
   local cam = Svc.Workspace.CurrentCamera or S.camera
   local vpY = (cam and cam.ViewportSize.Y > 100) and cam.ViewportSize.Y or 720
   local fov = (cam and cam.FieldOfView) or 70
-  local px = (Svc.UIS.TouchEnabled and not Svc.UIS.MouseEnabled) and 38 or 26
+  local px = isTouchContext() and 44 or 26
   local halfTan = math.tan(math.rad(fov * 0.5))
   return (2 * halfTan / vpY) * px
 end
@@ -1023,7 +1052,7 @@ local function findTargetAlongRay(orig, dirU, allowCone)
       local along = v:Dot(dirU)
       if along > 4 and along < FAR_RAY then
         local perp = (v - (dirU * along)).Magnitude
-        local maxRad = math.clamp(math.max(2.6, along * coneRatio), 2.6, 55.0)
+        local maxRad = math.clamp(math.max(2.8, along * coneRatio), 2.8, 62.0)
         if perp <= maxRad then
           local score = perp / maxRad
           if score < bestScore and isLineOfSightClear(orig, rPos) then
@@ -1049,7 +1078,7 @@ local function findFarTargetAtScreen(sx, sy)
   local chr, part, pos, pierced = findTargetAlongRay(sRay.Origin, sRay.Direction.Unit, true)
   if chr and part then return chr, part, pos, pierced end
 
-  local padPx = (Svc.UIS.TouchEnabled and not Svc.UIS.MouseEnabled) and 40 or 28
+  local padPx = isTouchContext() and 46 or 28
   local bestChr, bestRoot, bestPos, bestScore = nil, nil, nil, math.huge
   for i = 1, #far.chars do
     local c = far.chars[i]
@@ -1063,7 +1092,7 @@ local function findFarTargetAtScreen(sx, sy)
         local topSp = cam:WorldToScreenPoint(hPos + Vector3.new(0, 1.0, 0))
         local botSp = cam:WorldToScreenPoint(rPos - Vector3.new(0, 3.0, 0))
         local halfH = math.clamp(math.abs(botSp.Y - topSp.Y) * 0.55, padPx, 150)
-        local halfW = math.clamp(halfH * 0.75, padPx, 115)
+        local halfW = math.clamp(halfH * 0.78, padPx, 120)
         local dx, dy = math.abs(sx - sp.X), math.abs(sy - sp.Y)
         if dx <= halfW and dy <= halfH then
           local norm = ((dx / halfW) ^ 2) + ((dy / halfH) ^ 2)
@@ -1082,10 +1111,22 @@ local function findFarTargetAtScreen(sx, sy)
 end
 
 local function getActivePointerScreenPos()
-  if far.lastScreenPos and (os.clock() - far.lastScreenT) <= 0.28 then
+  local now = os.clock()
+  if far.lastScreenPos and (now - far.lastScreenT) <= 0.85 then
     return far.lastScreenPos.X, far.lastScreenPos.Y
   end
-  if plrMouse and Svc.UIS.MouseEnabled then
+  for inp, pos in pairs(far.activeTouches) do
+    if inp and inp.UserInputState ~= Enum.UserInputState.End and inp.UserInputState ~= Enum.UserInputState.Cancel then
+      return pos.X, pos.Y
+    end
+  end
+  local okL, ml = pcall(function() return Svc.UIS:GetMouseLocation() end)
+  if okL and typeof(ml) == "Vector2" and (ml.X > 0 or ml.Y > 0) then
+    local ins = Vector2.zero
+    pcall(function() ins = Svc.GuiService:GetGuiInset() end)
+    return ml.X - ins.X, ml.Y - ins.Y
+  end
+  if plrMouse then
     local mx, my = rawGet(plrMouse, "X"), rawGet(plrMouse, "Y")
     if type(mx) == "number" and type(my) == "number" then
       return mx, my
@@ -1095,16 +1136,20 @@ local function getActivePointerScreenPos()
 end
 
 local function getCursorFarTargetCached()
+  local sx, sy = getActivePointerScreenPos()
+  if not sx or not sy then
+    far.cacheChr, far.cachePart, far.cachePos = nil, nil, nil
+    return nil, nil, nil
+  end
   local now = os.clock()
-  if (now - far.cacheT) < 0.035 then
+  if (now - far.cacheT) < 0.035 and math.abs(sx - far.cacheX) <= 2 and math.abs(sy - far.cacheY) <= 2 then
     if far.cacheChr and far.cacheChr.Parent ~= nil and far.cachePart and far.cachePart.Parent ~= nil then
       return far.cacheChr, far.cachePart, far.cachePos
     end
     return nil, nil, nil
   end
-  far.cacheT = now
-  local sx, sy = getActivePointerScreenPos()
-  if not sx or not sy or isOn2dUi(sx, sy) then
+  far.cacheT, far.cacheX, far.cacheY = now, sx, sy
+  if isOn2dUi(sx, sy) then
     far.cacheChr, far.cachePart, far.cachePos = nil, nil, nil
     return nil, nil, nil
   end
@@ -1197,14 +1242,26 @@ local function tryFireSingleOverlayBillboardBtn(chr)
   end
   if #candidates == 1 then
     local btn = candidates[1]
-    fireSignalWithSpoof(btn.MouseButton1Click)
-    fireSignalWithSpoof(btn.Activated)
-    return true
+    if getConns then
+      local sigOrder = { btn.Activated, btn.MouseButton1Click }
+      if isTouchContext() and btn.TouchTap then sigOrder[#sigOrder + 1] = btn.TouchTap end
+      sigOrder[#sigOrder + 1] = btn.MouseButton1Down
+      for i = 1, #sigOrder do
+        local sig = sigOrder[i]
+        local okC, cs = pcall(getConns, sig)
+        if okC and type(cs) == "table" and #cs > 0 then
+          return fireSignalWithSpoof(sig)
+        end
+      end
+    end
+    local f1 = fireSignalWithSpoof(btn.Activated)
+    local f2 = fireSignalWithSpoof(btn.MouseButton1Click)
+    return f1 or f2
   end
   return false
 end
 
-local function triggerFarCharInteract(chr, hitPart, hitPos, tapStartT, pierced)
+local function triggerFarCharInteract(chr, hitPart, hitPos, tapStartT, pierced, isTouchTap)
   if not chr or chr.Parent == nil or not hitPart then return end
   local myHrp = F.getHRP(S.player)
   local tRoot = getCharRoot(chr)
@@ -1230,19 +1287,20 @@ local function triggerFarCharInteract(chr, hitPart, hitPos, tapStartT, pierced)
   if #cds > 0 then
     for i = 1, #cds do expandCD(cds[i]) end
     task.spawn(function()
-      task.wait(0.05)
+      task.wait(isTouchTap and 0.06 or 0.05)
       if Hub.Alive == false or not S.farClickEnabled then return end
       activateSpoof(chr, hitPart, rPos, 12.0)
       for i = 1, #cds do
         local cd = cds[i]
         local origMax = st.cds[cd] or 32
-        local needForce = pierced or (realCharDist > origMax) or (camDist > 24)
+        local needForce = pierced or isTouchTap or (realCharDist > origMax) or (camDist > 22)
         local beforeTick = tapStartT - 0.02
         if cd and cd.Parent ~= nil and (st.cdTick[cd] or 0) < beforeTick and needForce then
           pcall(fireSignalWithSpoof, cd.MouseHoverEnter, S.player)
           if fireCD then
-            if not pcall(fireCD, cd, 0) then
-              if not pcall(fireCD, cd, 1) then pcall(fireCD, cd) end
+            pcall(fireCD, cd)
+            if (st.cdTick[cd] or 0) < beforeTick then
+              pcall(fireCD, cd, 0)
             end
           end
           task.wait(0.03)
@@ -1256,7 +1314,7 @@ local function triggerFarCharInteract(chr, hitPart, hitPos, tapStartT, pierced)
     return
   end
 
-  if camDist > 24 and tryFireSingleOverlayBillboardBtn(chr) then
+  if (camDist > 20 or (isTouchTap and realCharDist > 12)) and tryFireSingleOverlayBillboardBtn(chr) then
     return
   end
 
@@ -1281,42 +1339,108 @@ local function triggerFarCharInteract(chr, hitPart, hitPos, tapStartT, pierced)
   end
 end
 
+pcall(function()
+  if Svc.UIS.TouchPinch then
+    track(Svc.UIS.TouchPinch:Connect(function(_, scale, _, state)
+      if state == Enum.UserInputState.Change and math.abs((tonumber(scale) or 1) - 1) > 0.04 then
+        far.lastPinchT = os.clock()
+      end
+    end))
+  end
+end)
+
 local pendingTaps = wmap()
-track(Svc.UIS.InputBegan:Connect(function(inp)
-  if not S.farClickEnabled or S.clickTpEnabled or Hub.Alive == false then return end
+
+track(Svc.UIS.InputChanged:Connect(function(inp)
   local ut = inp.UserInputType
-  if (ut ~= Enum.UserInputType.MouseButton1 and ut ~= Enum.UserInputType.Touch) or Svc.UIS:GetFocusedTextBox() then return end
+  if ut == Enum.UserInputType.MouseMovement then
+    far.lastInputKind = "mouse"
+  elseif ut == Enum.UserInputType.Touch and far.activeTouches[inp] then
+    local p = Vector2.new(inp.Position.X, inp.Position.Y)
+    far.activeTouches[inp] = p
+    local rec = pendingTaps[inp]
+    if rec and (p - rec.pos).Magnitude <= 34 then
+      far.lastScreenPos, far.lastScreenT = p, os.clock()
+    end
+  end
+end))
+
+track(Svc.UIS.InputBegan:Connect(function(inp)
+  local ut = inp.UserInputType
+  local isTouch = (ut == Enum.UserInputType.Touch)
+  if not isTouch and ut ~= Enum.UserInputType.MouseButton1 then return end
+  far.lastInputKind = isTouch and "touch" or "mouse"
+
+  if not S.farClickEnabled or S.clickTpEnabled or Hub.Alive == false or Svc.UIS:GetFocusedTextBox() then return end
   local sx, sy = inp.Position.X, inp.Position.Y
   if isOn2dUi(sx, sy) then return end
-  far.lastScreenPos, far.lastScreenT = Vector2.new(sx, sy), os.clock()
+
+  local pVec = Vector2.new(sx, sy)
+  local now = os.clock()
+  if isTouch then far.activeTouches[inp] = pVec end
+  far.lastScreenPos, far.lastScreenT = pVec, now
   far.cacheT = 0
+
   local chr, part, pos, pierced = findFarTargetAtScreen(sx, sy)
   if chr and part then
-    far.cacheChr, far.cachePart, far.cachePos, far.cacheT = chr, part, pos, os.clock()
+    far.cacheChr, far.cachePart, far.cachePos = chr, part, pos
+    far.cacheX, far.cacheY, far.cacheT = sx, sy, now
     activateSpoof(chr, part, pos, 12.0)
   end
   pendingTaps[inp] = {
-    pos = far.lastScreenPos, t = far.lastScreenT,
+    pos = pVec, t = now, isTouch = isTouch,
     chr = chr, part = part, hitPos = pos, pierced = pierced
   }
 end))
 
 track(Svc.UIS.InputEnded:Connect(function(inp)
+  far.activeTouches[inp] = nil
   local rec = pendingTaps[inp]
   if not rec then return end
   pendingTaps[inp] = nil
   if not S.farClickEnabled or S.clickTpEnabled or Hub.Alive == false then return end
+
+  local now = os.clock()
+  local isTouch = rec.isTouch == true
+  if isTouch and (now - far.lastPinchT) < 0.25 then return end
+
+  local maxMove = isTouch and 32 or 16
+  local maxDur = isTouch and 0.72 or 0.52
   local ep = Vector2.new(inp.Position.X, inp.Position.Y)
-  if (ep - rec.pos).Magnitude > 16 or (os.clock() - rec.t) > 0.52 or isOn2dUi(ep.X, ep.Y) then return end
-  far.lastScreenPos, far.lastScreenT = ep, os.clock()
+  if (ep - rec.pos).Magnitude > maxMove or (now - rec.t) > maxDur or isOn2dUi(ep.X, ep.Y) then return end
+
+  far.lastScreenPos, far.lastScreenT = ep, now
   local hChr, hPart, hPos, pierced = rec.chr, rec.part, rec.hitPos, rec.pierced
   if not hChr or hChr.Parent == nil then
     hChr, hPart, hPos, pierced = findFarTargetAtScreen(ep.X, ep.Y)
   end
   if not hChr or not hPart or hChr.Parent == nil then return end
+
+  far.lastTapFireT = now
   activateSpoof(hChr, hPart, hPos, 12.0)
-  triggerFarCharInteract(hChr, hPart, hPos, rec.t, pierced)
+  triggerFarCharInteract(hChr, hPart, hPos, rec.t, pierced, isTouch)
 end))
+
+pcall(function()
+  if Svc.UIS.TouchTapInWorld then
+    track(Svc.UIS.TouchTapInWorld:Connect(function(vpPos, processedByUI)
+      if processedByUI or not S.farClickEnabled or S.clickTpEnabled or Hub.Alive == false or Svc.UIS:GetFocusedTextBox() then return end
+      local now = os.clock()
+      if (now - far.lastPinchT) < 0.25 or (now - far.lastTapFireT) < 0.22 then return end
+      far.lastInputKind = "touch"
+      local ins = Vector2.zero
+      pcall(function() ins = Svc.GuiService:GetGuiInset() end)
+      local sx, sy = vpPos.X - ins.X, vpPos.Y - ins.Y
+      if isOnHubUiOnly(sx, sy) then return end
+      far.lastScreenPos, far.lastScreenT = Vector2.new(sx, sy), now
+      local chr, part, pos, pierced = findFarTargetAtScreen(sx, sy)
+      if not chr or not part or chr.Parent == nil then return end
+      far.lastTapFireT = now
+      activateSpoof(chr, part, pos, 12.0)
+      triggerFarCharInteract(chr, part, pos, now, pierced, true)
+    end))
+  end
+end)
 
 local lastRegT, lastHovT = 0, 0
 track(Svc.RunService.Heartbeat:Connect(function()
@@ -1329,13 +1453,14 @@ track(Svc.RunService.Heartbeat:Connect(function()
   if far.activeChr and (now > far.spoofExp or far.activeChr.Parent == nil) then
     clearFarSpoof()
   end
-  if not S.clickTpEnabled and Svc.UIS.MouseEnabled and plrMouse and (now - lastHovT) >= 0.06 then
+  if not S.clickTpEnabled and not isTouchContext() and Svc.UIS.MouseEnabled and plrMouse and (now - lastHovT) >= 0.06 then
     lastHovT = now
     local mx, my = rawGet(plrMouse, "X"), rawGet(plrMouse, "Y")
     if type(mx) == "number" and type(my) == "number" and not isOn2dUi(mx, my) then
       local hc, hp, hpos = findFarTargetAtScreen(mx, my)
       if hc and hp then
-        far.cacheChr, far.cachePart, far.cachePos, far.cacheT = hc, hp, hpos, now
+        far.cacheChr, far.cachePart, far.cachePos = hc, hp, hpos
+        far.cacheX, far.cacheY, far.cacheT = mx, my, now
         activateSpoof(hc, hp, hpos, 0.7)
       end
     end
@@ -1356,11 +1481,11 @@ pcall(function()
   if type(hookmetamethod) ~= "function" or type(checkcaller) ~= "function" then return end
   local wrapC = (type(newcclosure) == "function") and newcclosure or function(fn) return fn end
 
-  local idxCtl = env.__idx_farclick_v81 or {
+  local idxCtl = env.__idx_farclick_v82 or {
     installed = false, alive = false, active = false,
     handle = nil, state = nil, rawIdx = nil
   }
-  env.__idx_farclick_v81 = idxCtl
+  env.__idx_farclick_v82 = idxCtl
   idxCtl.state = far
 
   local function spoofPartVal(oldIdx, k, part, chr, realVal)
@@ -1394,7 +1519,7 @@ pcall(function()
           if k == 1 and bp ~= origTgt then return bp end
           return nil
         end
-        activateSpoof(oc, bp, rPos, 5.0)
+        activateSpoof(oc, bp, rPos, 6.0)
         if k == 1 then return bp end
         local sp = (myPos and rPos) and computeClosePos(myPos, rPos) or rPos
         return sp and CFrame.new(sp) or nil
@@ -1412,7 +1537,7 @@ pcall(function()
     end
     local tRoot = getCharRoot(fc)
     local rPos = (tRoot and oldIdx(tRoot, "Position")) or fpos
-    activateSpoof(fc, fp, rPos, 5.0)
+    activateSpoof(fc, fp, rPos, 6.0)
     if k == 1 then return fp end
     local sp = (myPos and rPos) and computeClosePos(myPos, rPos) or rPos
     return sp and CFrame.new(sp) or nil
@@ -1461,11 +1586,11 @@ pcall(function()
   idxCtl.alive, idxCtl.active = true, (S.farClickEnabled == true)
 
   if type(getnamecallmethod) ~= "function" then return end
-  local ncCtl = env.__nc_farclick_v81 or {
+  local ncCtl = env.__nc_farclick_v82 or {
     installed = false, alive = false, active = false,
     post = nil, state = nil
   }
-  env.__nc_farclick_v81 = ncCtl
+  env.__nc_farclick_v82 = ncCtl
   ncCtl.state = far
 
   local function isClickOrCamRay(orig, dir)
@@ -1497,7 +1622,7 @@ pcall(function()
     if kind == 1 and (self == rawWs or self == Svc.Workspace) and typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
       local myHrp = F.getHRP(S.player)
       local myPos = myHrp and rawGet(myHrp, "Position") or nil
-      local holdDur = ((os.clock() - far.lastScreenT) <= 0.35 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 4.5
+      local holdDur = ((os.clock() - far.lastScreenT) <= 0.85 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 5.0
 
       if r1 and r1.Instance then
         local _, oc = findCharFromInst(r1.Instance)
@@ -1568,7 +1693,7 @@ pcall(function()
     elseif kind == 3 and (self == rawWs or self == Svc.Workspace) and typeof(a1) == "Ray" then
       local myHrp = F.getHRP(S.player)
       local myPos = myHrp and rawGet(myHrp, "Position") or nil
-      local holdDur = ((os.clock() - far.lastScreenT) <= 0.35 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 4.5
+      local holdDur = ((os.clock() - far.lastScreenT) <= 0.85 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 5.0
 
       if r1 then
         local _, oc = findCharFromInst(r1)
@@ -1741,19 +1866,20 @@ F.setFarClickState = function(state, silent)
   local want = (state == true)
   S.farClickEnabled = want
   far.bootToken = far.bootToken + 1
-  if env.__nc_farclick_v81 and env.__nc_farclick_v81.state == far then
-    env.__nc_farclick_v81.active = want
+  if env.__nc_farclick_v82 and env.__nc_farclick_v82.state == far then
+    env.__nc_farclick_v82.active = want
   end
-  if env.__idx_farclick_v81 and env.__idx_farclick_v81.state == far then
-    env.__idx_farclick_v81.active = want
+  if env.__idx_farclick_v82 and env.__idx_farclick_v82.state == far then
+    env.__idx_farclick_v82.active = want
   end
   syncFarBtn()
   if want then
     startDeferredFarBoot(far.bootToken)
     syncPotatoQuery()
-    if not silent and F.Notify then F.Notify("Far Click ON", "Bisa klik pop-up / interaksi pemain tanpa mendekatkan kamera!", 2.2) end
+    if not silent and F.Notify then F.Notify("Far Click ON", "Bisa klik / tap pemain jarak jauh di PC & Mobile!", 2.2) end
   else
     table.clear(pendingTaps)
+    table.clear(far.activeTouches)
     clearFarSpoof()
     far.cacheChr, far.cachePart, far.cachePos, far.cacheT = nil, nil, nil, 0
     clearFarConns(); restoreFarProps(); syncPotatoQuery()
@@ -2019,16 +2145,17 @@ if S.farClickEnabled then F.setFarClickState(true, true) end
 track({
   Disconnect = function()
     far.bootToken = far.bootToken + 1
-    if env.__nc_farclick_v81 and env.__nc_farclick_v81.state == far then
-      env.__nc_farclick_v81.alive, env.__nc_farclick_v81.active = false, false
-      env.__nc_farclick_v81.post, env.__nc_farclick_v81.state = nil, nil
+    if env.__nc_farclick_v82 and env.__nc_farclick_v82.state == far then
+      env.__nc_farclick_v82.alive, env.__nc_farclick_v82.active = false, false
+      env.__nc_farclick_v82.post, env.__nc_farclick_v82.state = nil, nil
     end
-    if env.__idx_farclick_v81 and env.__idx_farclick_v81.state == far then
-      env.__idx_farclick_v81.alive, env.__idx_farclick_v81.active = false, false
-      env.__idx_farclick_v81.handle, env.__idx_farclick_v81.state = nil, nil
+    if env.__idx_farclick_v82 and env.__idx_farclick_v82.state == far then
+      env.__idx_farclick_v82.alive, env.__idx_farclick_v82.active = false, false
+      env.__idx_farclick_v82.handle, env.__idx_farclick_v82.state = nil, nil
     end
     S.farClickEnabled = false
     table.clear(pendingTaps)
+    table.clear(far.activeTouches)
     clearFarSpoof()
     far.cacheChr, far.cachePart, far.cachePos, far.cacheT = nil, nil, nil, 0
     clearFarConns(); restoreFarProps()
