@@ -139,44 +139,62 @@ end
 local function parseAesItemDetails(aesInfo, fallbackName)
     if type(aesInfo) ~= "table" then return nil end
     local isLimited = hasLimitedRestriction(aesInfo.ItemRestrictions)
+    local hasResellers = (aesInfo.HasResellers == true)
+    if aesInfo.CollectibleItemId and aesInfo.CollectibleItemId ~= "" and hasResellers then
+        isLimited = true
+    end
     local lowestResaleP = tonumber(aesInfo.LowestResalePrice)
     if lowestResaleP and lowestResaleP > 0 then isLimited = true end
 
     local priceStatus = type(aesInfo.PriceStatus) == "string" and aesInfo.PriceStatus or ""
     local unitsLeft = tonumber(aesInfo.UnitsAvailableForConsumption)
     local purchasable = (aesInfo.IsPurchasable == true)
-    local forSaleFlag = (aesInfo.IsForSale == true)
+    local owned = (aesInfo.Owned == true)
     local lowestP, baseP = tonumber(aesInfo.LowestPrice), tonumber(aesInfo.Price)
     local robuxPrice, isForSale, noResellers, isResaleOnly = nil, false, false, false
 
     if priceStatus == "No Resellers" then
         isLimited, noResellers = true, true
-    elseif priceStatus == "Off Sale" and not purchasable then
-        isForSale = false
-    elseif purchasable then
-        isForSale = true
-        if lowestP and lowestP >= 0 then
-            robuxPrice = lowestP
-            if isLimited and ((unitsLeft ~= nil and unitsLeft <= 0) or (lowestResaleP and lowestResaleP > 0 and (not forSaleFlag or baseP == 0))) then
+    elseif priceStatus == "Off Sale" then
+        if isLimited and lowestResaleP and lowestResaleP > 0 then
+            isForSale, isResaleOnly, robuxPrice = true, true, lowestResaleP
+        elseif isLimited and hasResellers and lowestP and lowestP > 0 then
+            isForSale, isResaleOnly, robuxPrice = true, true, lowestP
+        else
+            isForSale = false
+        end
+    elseif isLimited then
+        local stockSoldOut = (unitsLeft ~= nil and unitsLeft <= 0)
+        if lowestP and lowestP > 0 then
+            isForSale, robuxPrice = true, lowestP
+            if stockSoldOut or (lowestResaleP and lowestResaleP > 0 and not purchasable) then
                 isResaleOnly = true
             end
-        elseif isLimited and lowestResaleP and lowestResaleP > 0 then
-            robuxPrice, isResaleOnly = lowestResaleP, true
-        elseif priceStatus == "Free" then
-            robuxPrice = 0
-        elseif baseP and baseP >= 0 and (not isLimited or unitsLeft == nil or unitsLeft > 0) then
-            robuxPrice = baseP
+        elseif lowestResaleP and lowestResaleP > 0 then
+            isForSale, isResaleOnly, robuxPrice = true, true, lowestResaleP
+        elseif not stockSoldOut and (purchasable or owned or priceStatus == "Free") then
+            if priceStatus == "Free" or lowestP == 0 or baseP == 0 then
+                isForSale, robuxPrice = true, 0
+            elseif baseP and baseP > 0 then
+                isForSale, robuxPrice = true, baseP
+            else
+                noResellers = true
+            end
+        elseif not stockSoldOut and baseP and baseP > 0 then
+            isForSale, robuxPrice = true, baseP
         else
-            isForSale, noResellers = false, isLimited
+            noResellers = true
         end
-    elseif isLimited and lowestResaleP and lowestResaleP > 0 then
-        isForSale, isResaleOnly, robuxPrice = true, true, lowestResaleP
-    elseif forSaleFlag and not isLimited then
-        if lowestP and lowestP >= 0 then isForSale, robuxPrice = true, lowestP
-        elseif priceStatus == "Free" or baseP == 0 then isForSale, robuxPrice = true, 0
-        elseif baseP and baseP > 0 then isForSale, robuxPrice = true, baseP end
-    elseif isLimited then
-        noResellers = true
+    else
+        if lowestP and lowestP >= 0 then
+            isForSale, robuxPrice = true, lowestP
+        elseif priceStatus == "Free" then
+            isForSale, robuxPrice = true, 0
+        elseif baseP and baseP >= 0 then
+            isForSale, robuxPrice = true, baseP
+        else
+            isForSale = false
+        end
     end
 
     return {
@@ -187,7 +205,8 @@ local function parseAesItemDetails(aesInfo, fallbackName)
         robuxPrice = robuxPrice,
         isLimited = isLimited,
         noResellers = noResellers,
-        isCollectible = isResaleOnly or isLimited
+        isCollectible = isResaleOnly or isLimited,
+        priceResolved = (isForSale or noResellers or priceStatus == "Off Sale")
     }
 end
 
@@ -235,7 +254,8 @@ local function parseMpsProductInfo(info, fallbackName)
         robuxPrice = robuxPrice,
         isLimited = isLimited,
         noResellers = noResellers,
-        isCollectible = isResaleOnly or isLimited
+        isCollectible = isResaleOnly or isLimited,
+        priceResolved = true
     }
 end
 
@@ -257,7 +277,7 @@ local function batchPrefetchMetadata(ids, itemTypeEnum, targetCache, sessionChec
                     if idNum and idNum > 0 then
                         idNum = math.floor(idNum)
                         local parsed = parseAesItemDetails(item, nil)
-                        if parsed then
+                        if parsed and parsed.priceResolved then
                             if itemTypeEnum == Enum.AvatarItemType.Bundle then
                                 local bEntry = targetCache[idNum] or { bundleId = idNum }
                                 bEntry.name = parsed.name or bEntry.name or ("Bundle #" .. idNum)
@@ -404,11 +424,14 @@ local function fetchAssetMetadata(numId, fallbackName, sessionCheck)
         local okAes, aesInfo = pcall(function() return AES:GetItemDetails(numId, Enum.AvatarItemType.Asset) end)
         if okAes and type(aesInfo) == "table" then parsed = parseAesItemDetails(aesInfo, fallbackName) end
     end
-    if not parsed or not parsed.name then
+    if not parsed or not parsed.name or not parsed.priceResolved then
         local okMps, mpsInfo = pcall(function() return Svc.MarketplaceService:GetProductInfo(numId, Enum.InfoType.Asset) end)
         if okMps and type(mpsInfo) == "table" then
             local mpsParsed = parseMpsProductInfo(mpsInfo, fallbackName)
-            if not parsed then
+            if not parsed or (not parsed.priceResolved and mpsParsed) then
+                if parsed and mpsParsed then
+                    mpsParsed.name = parsed.name or mpsParsed.name
+                end
                 parsed = mpsParsed
             elseif mpsParsed then
                 parsed.name = parsed.name or mpsParsed.name
@@ -441,9 +464,12 @@ F.enrichBundleMetadata = function(bInfo, sessionCheck)
         local okAes, aesInfo = pcall(function() return AES:GetItemDetails(bInfo.bundleId, Enum.AvatarItemType.Bundle) end)
         if okAes and type(aesInfo) == "table" then parsed = parseAesItemDetails(aesInfo, bInfo.name) end
     end
-    if not parsed then
+    if not parsed or not parsed.priceResolved then
         local okMps, mpsInfo = pcall(function() return Svc.MarketplaceService:GetProductInfo(bInfo.bundleId, Enum.InfoType.Bundle) end)
-        if okMps and type(mpsInfo) == "table" then parsed = parseMpsProductInfo(mpsInfo, bInfo.name) end
+        if okMps and type(mpsInfo) == "table" then
+            local mpsParsed = parseMpsProductInfo(mpsInfo, bInfo.name)
+            if not parsed or not parsed.priceResolved then parsed = mpsParsed end
+        end
     end
     releaseApiSlot()
 
@@ -539,7 +565,8 @@ F.collectPlayerOutfitEntries = function(targetPlr, isMySessionActive)
                 local fullKey = accTypeName .. "Accessory"
                 local bPref = BUNDLE_COMP_TYPES[fullKey] or BUNDLE_COMP_TYPES[accTypeName]
                 if bPref then
-                    pushBundleComp(accId, bPref, nil, nil)
+                    local fbCat = (accTypeName == "LeftShoe" or fullKey == "LeftShoeAccessory") and "3D Shoes" or nil
+                    pushBundleComp(accId, bPref, nil, fbCat)
                 else
                     pushStandalone(accId, STANDALONE_ACC_TYPES[fullKey] or STANDALONE_ACC_TYPES[accTypeName] or accTypeName, nil, 1)
                 end
