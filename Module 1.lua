@@ -135,6 +135,7 @@ Hub.State = {
         Brightness = Svc.Lighting.Brightness,
         ClockTime = Svc.Lighting.ClockTime,
         FogEnd = Svc.Lighting.FogEnd,
+        FogStart = Svc.Lighting.FogStart,
         GlobalShadows = Svc.Lighting.GlobalShadows,
         OutdoorAmbient = Svc.Lighting.OutdoorAmbient
     }
@@ -178,6 +179,7 @@ pcall(function()
         Brightness = 7,
         ClockTime = 7,
         FogEnd = 7,
+        FogStart = 7,
         GlobalShadows = 8,
         OutdoorAmbient = 7,
         CanCollide = 9
@@ -333,11 +335,13 @@ F.smartTeleport = function(targetCFrame)
     myHrp.Anchored = false
     local dist = (myHrp.Position - targetCFrame.Position).Magnitude
     local tempParts = {}
+    local reachedTarget = false
 
     if not S.safeTpEnabled or dist <= 8 then
         myHrp.AssemblyLinearVelocity = Vector3.zero
         myHrp.AssemblyAngularVelocity = Vector3.zero
         myHrp.CFrame = targetCFrame
+        reachedTarget = true
     else
         local jitter = 0.94 + (math.random() * 0.12)
         local effectiveSpd = math.clamp((tonumber(S.tweenSpeed) or 65) * jitter, 20, 500)
@@ -369,19 +373,34 @@ F.smartTeleport = function(targetCFrame)
             end
         end)
 
+        local finalState = nil
+        local doneConn = tweenObj.Completed:Connect(function(playbackState)
+            finalState = playbackState
+        end)
+
         tweenObj:Play()
-        pcall(function() tweenObj.Completed:Wait() end)
+        pcall(function()
+            if finalState == nil then
+                finalState = tweenObj.Completed:Wait()
+            end
+        end)
+
+        if doneConn then doneConn:Disconnect() end
         if tempConn then tempConn:Disconnect() end
 
         if S.activeTween == tweenObj then
             S.activeTween = nil
         end
+
+        reachedTarget = (finalState == Enum.PlaybackState.Completed)
+            and (myHrp ~= nil and myHrp.Parent ~= nil)
+            and (Hub.Alive == true)
     end
 
     S.activeTeleportCount = math.max(0, (S.activeTeleportCount or 1) - 1)
     S.isTeleportingBypass = (S.activeTeleportCount > 0)
 
-    if myToken ~= S.teleportToken then
+    if not Hub.Alive or myToken ~= S.teleportToken then
         return false
     end
 
@@ -420,12 +439,24 @@ F.smartTeleport = function(targetCFrame)
         pcall(F.syncCharacterLockState)
     end
 
-    return true
+    return reachedTarget
 end
 
 local function CleanupHub()
     if not Hub.Alive then return end
     Hub.Alive = false
+
+    S.isAutoSequencing = false
+    S.antiAFK = false
+    S.speedEnabled = false
+    S.flyEnabled = false
+    S.flyAnchorPos = nil
+    S.infJumpEnabled = false
+    S.airwalkEnabled = false
+    S.antiVoidEnabled = false
+    S.instantEnabled = false
+    S.clickTpEnabled = false
+    S.espEnabled = false
 
     if env.__idx_spoof_v4 then
         env.__idx_spoof_v4.alive = false
@@ -437,37 +468,109 @@ local function CleanupHub()
         env.__idx_spoof_ctl.state = nil
     end
 
-    if S.activeTween then pcall(function() S.activeTween:Cancel() end); S.activeTween = nil end
+    if S.activeTween then
+        pcall(function() S.activeTween:Cancel() end)
+        S.activeTween = nil
+    end
+    S.activeTeleportCount = 0
+    S.isTeleportingBypass = false
+
+    if S.freecamEnabled and F.setFreecamState then
+        pcall(F.setFreecamState, false)
+    end
+    S.freecamEnabled = false
+    S.freecamBodyCF = nil
+
+    if S.freezeEnabled and F.setFreezeState then
+        pcall(F.setFreezeState, false, true)
+    end
+    S.freezeEnabled = false
+    S.freezeCFrame = nil
+
+    if S.noclipEnabled and F.setNoclipState then
+        pcall(F.setNoclipState, false)
+    end
+    S.noclipEnabled = false
+
+    if F.syncCharacterLockState then
+        pcall(F.syncCharacterLockState)
+    end
+
+    if F.stopSpectating then
+        pcall(F.stopSpectating, true)
+    end
+    if F.disableAfkGuards then
+        pcall(F.disableAfkGuards)
+    end
+
+    local wasFullbright = S.fullbrightEnabled
+    local wasFpsBoosted = S.fpsBoosted
+    S.fullbrightEnabled = false
+
+    if wasFpsBoosted and F.restoreFpsBoost then
+        pcall(F.restoreFpsBoost)
+    end
 
     pcall(function()
-        if S.fullbrightEnabled then
+        if wasFullbright then
             Svc.Lighting.Brightness = S.origLighting.Brightness
             Svc.Lighting.ClockTime = S.origLighting.ClockTime
             Svc.Lighting.FogEnd = S.origLighting.FogEnd
+            if S.origLighting.FogStart ~= nil then
+                Svc.Lighting.FogStart = S.origLighting.FogStart
+            end
             Svc.Lighting.GlobalShadows = S.origLighting.GlobalShadows
             Svc.Lighting.OutdoorAmbient = S.origLighting.OutdoorAmbient
-        elseif S.fpsBoosted then
+        elseif wasFpsBoosted then
             Svc.Lighting.GlobalShadows = S.origLighting.GlobalShadows
         end
         if S.infZoomEnabled then
+            S.infZoomEnabled = false
             player.CameraMaxZoomDistance = S.defaultMaxZoom
         end
-        if S.hum and S.hum.Parent then
-            S.hum.WalkSpeed = S.defaultWalkSpeed or 16
-            S.hum.JumpPower = S.defaultJumpPower or 50
-            S.hum.JumpHeight = S.defaultJumpHeight or 7.2
-            S.hum.AutoRotate = true
-            S.hum.PlatformStand = false
-        end
     end)
+
+    if F.syncAtmospheres then
+        pcall(F.syncAtmospheres)
+    end
 
     for _, conn in ipairs(Hub.Connections) do
         pcall(function() conn:Disconnect() end)
     end
     table.clear(Hub.Connections)
 
-    if Hub.UI and Hub.UI.gui then
-        pcall(function() Hub.UI.gui:Destroy() end)
+    pcall(function()
+        local curChar = player.Character
+        if curChar then
+            for _, part in ipairs(curChar:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    local orig = S.spoofOrigPartProps[part]
+                    if orig and orig.CanCollide ~= nil then
+                        part.CanCollide = orig.CanCollide
+                    end
+                end
+            end
+        end
+        local curHum = (curChar and curChar:FindFirstChildOfClass("Humanoid")) or S.hum
+        if curHum and curHum.Parent then
+            curHum.WalkSpeed = S.defaultWalkSpeed or 16
+            if curHum.UseJumpPower then
+                curHum.JumpPower = S.defaultJumpPower or 50
+            else
+                curHum.JumpHeight = S.defaultJumpHeight or 7.2
+            end
+            curHum.AutoRotate = true
+            curHum.PlatformStand = false
+        end
+    end)
+
+    if Hub.UI then
+        if Hub.UI.espContainer then
+            pcall(function() Hub.UI.espContainer:Destroy() end)
+        end
+        if Hub.UI.gui then
+            pcall(function() Hub.UI.gui:Destroy() end)
+        end
     end
 
     env.DiLHub = nil
@@ -505,7 +608,7 @@ F.TrackConn(Svc.Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(func
     if Svc.Workspace.CurrentCamera then
         S.camera = Svc.Workspace.CurrentCamera
         if not S.freecamEnabled then
-            S.origFOV = S.camera.FieldOfView
+            S.origFOV = Svc.Workspace.CurrentCamera.FieldOfView
         end
     end
 end))
