@@ -15,6 +15,19 @@ for _, hk in ipairs({
   if type(env[hk]) == "table" then
     env[hk].alive = false
     env[hk].active = false
+    env[hk].handle = nil
+    env[hk].post = nil
+    env[hk].handler = nil
+  end
+end
+
+for _, hk in ipairs({ "__idx_farclick_v81", "__nc_farclick_v81" }) do
+  if type(env[hk]) == "table" then
+    env[hk].alive = false
+    env[hk].active = false
+    env[hk].handle = nil
+    env[hk].post = nil
+    env[hk].state = nil
   end
 end
 
@@ -811,18 +824,49 @@ track(Svc.Players.PlayerRemoving:Connect(function(p)
   if S.farClickEnabled then task.defer(syncCharListOnly) end
 end))
 
+local function isPointInHubGui(container, sx, sy, maxA, depth)
+  if not container or depth > 4 then return false end
+  local kids = container:GetChildren()
+  for i = 1, #kids do
+    local ch = kids[i]
+    if ch ~= UI.espContainer
+      and ch ~= UI.main and ch ~= UI.mainFrame
+      and ch ~= UI.chatWindow and ch ~= UI.inspectWindow
+      and ch:IsA("GuiObject") and ch.Visible
+      and not ch:IsA("BillboardGui") and not ch:IsA("SurfaceGui") then
+      local ap, as = ch.AbsolutePosition, ch.AbsoluteSize
+      local area = as.X * as.Y
+      local inside = sx >= ap.X and sx <= (ap.X + as.X) and sy >= ap.Y and sy <= (ap.Y + as.Y)
+      if inside and (ch:IsA("GuiButton") or ch:IsA("TextBox")) and ch.Active ~= false and area > 16 and area < maxA then
+        return true
+      elseif inside and (ch.BackgroundTransparency < 0.95 or ch.Active == true) and area >= 120 and area < maxA then
+        return true
+      elseif (not ch.ClipsDescendants or inside) and isPointInHubGui(ch, sx, sy, maxA, depth + 1) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function isOn2dUi(sx, sy)
-  for _, f in pairs({ UI.main, UI.mainFrame, UI.inspectWindow, UI.chatWindow, UI.icon, UI.minIcon }) do
+  for _, f in pairs({ UI.main, UI.mainFrame, UI.inspectWindow, UI.chatWindow, UI.icon, UI.minIcon, UI.fcBar, UI.freecamHud }) do
     if typeof(f) == "Instance" and f:IsA("GuiObject") and f.Parent and f.Visible then
       local ap, as = f.AbsolutePosition, f.AbsoluteSize
       if sx >= ap.X and sx <= (ap.X + as.X) and sy >= ap.Y and sy <= (ap.Y + as.Y) then return true end
     end
   end
+  local cam = Svc.Workspace.CurrentCamera or S.camera
+  local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+  local maxA = math.max(1, vp.X * vp.Y) * 0.65
+  if typeof(UI.gui) == "Instance" and isPointInHubGui(UI.gui, sx, sy, maxA, 1) then
+    return true
+  end
+  if typeof(UI.freecamGui) == "Instance" and isPointInHubGui(UI.freecamGui, sx, sy, maxA, 1) then
+    return true
+  end
   local pg = S.player and S.player:FindFirstChildOfClass("PlayerGui")
   if pg and pg.GetGuiObjectsAtPosition then
-    local cam = Svc.Workspace.CurrentCamera or S.camera
-    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    local maxA = math.max(1, vp.X * vp.Y) * 0.65
     local okG, objs = pcall(function() return pg:GetGuiObjectsAtPosition(sx, sy) end)
     if okG and type(objs) == "table" then
       for _, g in ipairs(objs) do
@@ -1312,8 +1356,12 @@ pcall(function()
   if type(hookmetamethod) ~= "function" or type(checkcaller) ~= "function" then return end
   local wrapC = (type(newcclosure) == "function") and newcclosure or function(fn) return fn end
 
-  local idxCtl = env.__idx_farclick_v8 or { installed = false, alive = false, active = false, handle = nil }
-  env.__idx_farclick_v8 = idxCtl
+  local idxCtl = env.__idx_farclick_v81 or {
+    installed = false, alive = false, active = false,
+    handle = nil, state = nil, rawIdx = nil
+  }
+  env.__idx_farclick_v81 = idxCtl
+  idxCtl.state = far
 
   local function spoofPartVal(oldIdx, k, part, chr, realVal)
     if S.clickTpEnabled or os.clock() > far.spoofExp or chr.Parent == nil or isIgnoredCaller() then return nil end
@@ -1392,26 +1440,33 @@ pcall(function()
     return realVal
   end
 
-  idxCtl.alive, idxCtl.active = true, (S.farClickEnabled == true)
   if not idxCtl.installed then
     local oldIdx
     oldIdx = hookmetamethod(game, "__index", wrapC(function(self, key)
-      if not idxCtl.alive or not idxCtl.active or far.inIdx or (checkcaller() and not far.simCall) then
+      local f = idxCtl.state
+      if not idxCtl.alive or not idxCtl.active or not f or f.inIdx or (checkcaller() and not f.simCall) then
         return oldIdx(self, key)
       end
       local k = IDX_KEYS[key]
-      if not k or not idxCtl.handle then
+      local hFn = idxCtl.handle
+      if not k or not hFn then
         return oldIdx(self, key)
       end
-      return idxCtl.handle(oldIdx, self, key, k)
+      return hFn(oldIdx, self, key, k)
     end))
-    far.rawIdx = oldIdx
+    idxCtl.rawIdx = oldIdx
     idxCtl.installed = true
   end
+  far.rawIdx = idxCtl.rawIdx
+  idxCtl.alive, idxCtl.active = true, (S.farClickEnabled == true)
 
   if type(getnamecallmethod) ~= "function" then return end
-  local ncCtl = env.__nc_farclick_v8 or { installed = false, alive = false, active = false, post = nil }
-  env.__nc_farclick_v8 = ncCtl
+  local ncCtl = env.__nc_farclick_v81 or {
+    installed = false, alive = false, active = false,
+    post = nil, state = nil
+  }
+  env.__nc_farclick_v81 = ncCtl
+  ncCtl.state = far
 
   local function isClickOrCamRay(orig, dir)
     local dm = dir.Magnitude
@@ -1563,48 +1618,50 @@ pcall(function()
     return nil
   end
 
-  ncCtl.alive, ncCtl.active = true, (S.farClickEnabled == true)
   if not ncCtl.installed then
     local oldNc
     oldNc = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
-      if not ncCtl.alive or not ncCtl.active or far.inNc or (checkcaller() and not far.simCall) then
+      local f = ncCtl.state
+      if not ncCtl.alive or not ncCtl.active or not f or f.inNc or (checkcaller() and not f.simCall) then
         return oldNc(self, ...)
       end
       local k = NC_KINDS[getnamecallmethod()]
-      if not k or not ncCtl.post then
+      local postFn = ncCtl.post
+      if not k or not postFn then
         return oldNc(self, ...)
       end
       if k == 1 then
         local origRes = oldNc(self, ...)
-        local prevI = far.inIdx
-        far.inNc, far.inIdx = true, true
-        local ok, rep = pcall(ncCtl.post, 1, self, origRes, nil, nil, nil, select("#", ...), ...)
-        far.inNc, far.inIdx = false, prevI
+        local prevI = f.inIdx
+        f.inNc, f.inIdx = true, true
+        local ok, rep = pcall(postFn, 1, self, origRes, nil, nil, nil, select("#", ...), ...)
+        f.inNc, f.inIdx = false, prevI
         if ok and rep ~= nil then return rep end
         return origRes
       elseif k == 2 then
         local origDist = oldNc(self, ...)
-        local prevI = far.inIdx
-        far.inNc, far.inIdx = true, true
-        local ok, rep = pcall(ncCtl.post, 2, self, origDist, nil, nil, nil, select("#", ...), ...)
-        far.inNc, far.inIdx = false, prevI
+        local prevI = f.inIdx
+        f.inNc, f.inIdx = true, true
+        local ok, rep = pcall(postFn, 2, self, origDist, nil, nil, nil, select("#", ...), ...)
+        f.inNc, f.inIdx = false, prevI
         if ok and type(rep) == "number" then return rep end
         return origDist
       elseif k == 3 then
         local p1, p2, p3, p4 = oldNc(self, ...)
-        local prevI = far.inIdx
-        far.inNc, far.inIdx = true, true
-        local ok, h1, h2, h3, h4 = pcall(ncCtl.post, 3, self, p1, p2, p3, p4, select("#", ...), ...)
-        far.inNc, far.inIdx = false, prevI
+        local prevI = f.inIdx
+        f.inNc, f.inIdx = true, true
+        local ok, h1, h2, h3, h4 = pcall(postFn, 3, self, p1, p2, p3, p4, select("#", ...), ...)
+        f.inNc, f.inIdx = false, prevI
         if ok and h1 ~= nil then return h1, h2, h3, h4 end
         return p1, p2, p3, p4
       else
         local origCF = oldNc(self, ...)
-        if far.activeChr and (self == far.activeChr or far.spoofParts[self] ~= nil) then
-          local prevI = far.inIdx
-          far.inNc, far.inIdx = true, true
-          local ok, rep = pcall(ncCtl.post, 4, self, origCF)
-          far.inNc, far.inIdx = false, prevI
+        local actC = f.activeChr
+        if actC and (self == actC or f.spoofParts[self] ~= nil) then
+          local prevI = f.inIdx
+          f.inNc, f.inIdx = true, true
+          local ok, rep = pcall(postFn, 4, self, origCF)
+          f.inNc, f.inIdx = false, prevI
           if ok and typeof(rep) == "CFrame" then return rep end
         end
         return origCF
@@ -1612,6 +1669,7 @@ pcall(function()
     end))
     ncCtl.installed = true
   end
+  ncCtl.alive, ncCtl.active = true, (S.farClickEnabled == true)
 end)
 
 local function startDeferredFarBoot(myToken)
@@ -1683,8 +1741,12 @@ F.setFarClickState = function(state, silent)
   local want = (state == true)
   S.farClickEnabled = want
   far.bootToken = far.bootToken + 1
-  if env.__nc_farclick_v8 then env.__nc_farclick_v8.active = want end
-  if env.__idx_farclick_v8 then env.__idx_farclick_v8.active = want end
+  if env.__nc_farclick_v81 and env.__nc_farclick_v81.state == far then
+    env.__nc_farclick_v81.active = want
+  end
+  if env.__idx_farclick_v81 and env.__idx_farclick_v81.state == far then
+    env.__idx_farclick_v81.active = want
+  end
   syncFarBtn()
   if want then
     startDeferredFarBoot(far.bootToken)
@@ -1957,11 +2019,13 @@ if S.farClickEnabled then F.setFarClickState(true, true) end
 track({
   Disconnect = function()
     far.bootToken = far.bootToken + 1
-    if env.__nc_farclick_v8 then
-      env.__nc_farclick_v8.alive, env.__nc_farclick_v8.active, env.__nc_farclick_v8.post = false, false, nil
+    if env.__nc_farclick_v81 and env.__nc_farclick_v81.state == far then
+      env.__nc_farclick_v81.alive, env.__nc_farclick_v81.active = false, false
+      env.__nc_farclick_v81.post, env.__nc_farclick_v81.state = nil, nil
     end
-    if env.__idx_farclick_v8 then
-      env.__idx_farclick_v8.alive, env.__idx_farclick_v8.active, env.__idx_farclick_v8.handle = false, false, nil
+    if env.__idx_farclick_v81 and env.__idx_farclick_v81.state == far then
+      env.__idx_farclick_v81.alive, env.__idx_farclick_v81.active = false, false
+      env.__idx_farclick_v81.handle, env.__idx_farclick_v81.state = nil, nil
     end
     S.farClickEnabled = false
     table.clear(pendingTaps)
