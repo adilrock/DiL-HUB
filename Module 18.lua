@@ -5,9 +5,9 @@ if not Hub then return end
 local Svc, S, THEME, UI, F = Hub.Services, Hub.State, Hub.THEME, Hub.UI, Hub.Funcs
 local track = F.TrackConn or function(c) return c end
 
-local miscPage = UI.miscPage or F.registerTab("MISC", 486)
+local miscPage = UI.miscPage or F.registerTab("MISC", 520)
 UI.miscPage = miscPage
-miscPage.CanvasSize = UDim2.new(0, 0, 0, 486)
+miscPage.CanvasSize = UDim2.new(0, 0, 0, 520)
 
 S.fpsBoosted = false
 S.instantEnabled = true
@@ -76,8 +76,51 @@ chatSpyBtn.MouseButton1Click:Connect(function()
     syncChatSpyBtn()
 end)
 
--- 2. ESP Player (Default: OFF)
-local espBtn = F.createButton(miscPage, F.formatToggleText("👁️ ESP Player", S.espEnabled == true), 42)
+-- 2. Freecam Mode [Alt+F] (Default: OFF)
+local freecamBtn = F.createButton(miscPage, F.formatToggleText("🎥 Freecam Mode", S.freecamEnabled == true), 42)
+UI.freecamToggleBtn = freecamBtn
+UI.freecamBtn = freecamBtn
+
+local function syncFreecamBtn()
+    if freecamBtn and freecamBtn.Parent then
+        freecamBtn.Text = F.formatToggleText("🎥 Freecam Mode", S.freecamEnabled == true)
+    end
+end
+F.syncFreecamBtn = syncFreecamBtn
+
+freecamBtn.MouseButton1Click:Connect(function()
+    local nextFc = not (S.freecamEnabled == true)
+    if F.setFreecamState then
+        F.setFreecamState(nextFc)
+    elseif F.toggleFreecam then
+        F.toggleFreecam()
+    else
+        S.freecamEnabled = nextFc
+    end
+    syncFreecamBtn()
+end)
+
+track(Svc.UIS.InputEnded:Connect(function(inp)
+    if inp.KeyCode == Enum.KeyCode.F then
+        task.defer(syncFreecamBtn)
+    end
+end))
+
+local camTypeConn = nil
+local function bindCamTypeSync()
+    if camTypeConn then pcall(function() camTypeConn:Disconnect() end); camTypeConn = nil end
+    local cam = Svc.Workspace.CurrentCamera
+    if cam then
+        camTypeConn = cam:GetPropertyChangedSignal("CameraType"):Connect(function()
+            task.defer(syncFreecamBtn)
+        end)
+    end
+end
+bindCamTypeSync()
+track(Svc.Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamTypeSync))
+
+-- 3. ESP Player (Default: OFF)
+local espBtn = F.createButton(miscPage, F.formatToggleText("👁️ ESP Player", S.espEnabled == true), 76)
 UI.espBtn = espBtn
 
 espBtn.MouseButton1Click:Connect(function()
@@ -94,8 +137,8 @@ espBtn.MouseButton1Click:Connect(function()
     espBtn.Text = F.formatToggleText("👁️ ESP Player", S.espEnabled == true)
 end)
 
--- 3. Fullbright & No Fog (Default: OFF)
-local fullbrightBtn = F.createButton(miscPage, F.formatToggleText("☀️ Fullbright & No Fog", S.fullbrightEnabled == true), 76)
+-- 4. Fullbright & No Fog (Default: OFF)
+local fullbrightBtn = F.createButton(miscPage, F.formatToggleText("☀️ Fullbright & No Fog", S.fullbrightEnabled == true), 110)
 UI.fullbrightBtn = fullbrightBtn
 
 local applyingFb = false
@@ -163,8 +206,8 @@ fullbrightBtn.MouseButton1Click:Connect(function()
     setFullbrightState(not S.fullbrightEnabled, false)
 end)
 
--- 4. Boost FPS (Potato) (Default: OFF)
-local fpsBtn = F.createButton(miscPage, F.formatToggleText("🥔 Boost FPS (Potato)", false), 110)
+-- 5. Boost FPS (Potato) (Default: OFF)
+local fpsBtn = F.createButton(miscPage, F.formatToggleText("🥔 Boost FPS (Potato)", false), 144)
 UI.fpsBtn = fpsBtn
 
 fpsBtn.MouseButton1Click:Connect(function()
@@ -173,10 +216,9 @@ fpsBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- 5. Instant Interact (Default: ON)
+-- 6. Instant Interact (Default: ON - Zero Lag Event-Driven)
 local origPromptHold = setmetatable({}, { __mode = "k" })
-local promptScanToken = 0
-local instantBtn = F.createButton(miscPage, F.formatToggleText("⚡ Instant Interact", true), 144)
+local instantBtn = F.createButton(miscPage, F.formatToggleText("⚡ Instant Interact", true), 178)
 UI.instantBtn = instantBtn
 
 local function applyInstantToPrompt(prompt)
@@ -198,26 +240,36 @@ local function restorePromptDurations()
     table.clear(origPromptHold)
 end
 
+local function applyNearPromptsRadius()
+    local myHrp = F.getHRP(S.player)
+    if not myHrp or not Svc.Workspace.GetPartBoundsInRadius then return end
+    local ok, parts = pcall(function()
+        return Svc.Workspace:GetPartBoundsInRadius(myHrp.Position, 30)
+    end)
+    if not ok or type(parts) ~= "table" then return end
+    for i = 1, #parts do
+        local p = parts[i]
+        if p then
+            local pp = p:FindFirstChildWhichIsA("ProximityPrompt", true)
+            if pp then applyInstantToPrompt(pp) end
+            if p.Parent and p.Parent ~= Svc.Workspace then
+                local pp2 = p.Parent:FindFirstChildOfClass("ProximityPrompt")
+                if pp2 then applyInstantToPrompt(pp2) end
+            end
+        end
+    end
+end
+
 local function setInstantState(state)
     local want = (state == true)
     S.instantEnabled = want
-    promptScanToken = promptScanToken + 1
-    local myToken = promptScanToken
     if instantBtn and instantBtn.Parent then
         instantBtn.Text = F.formatToggleText("⚡ Instant Interact", want)
     end
     if want then
-        task.spawn(function()
-            local list = Svc.Workspace:GetDescendants()
-            for idx = 1, #list do
-                if Hub.Alive == false or not S.instantEnabled or myToken ~= promptScanToken then return end
-                local inst = list[idx]
-                if inst and inst.ClassName == "ProximityPrompt" then
-                    applyInstantToPrompt(inst)
-                end
-                if idx % 1200 == 0 then
-                    task.wait()
-                end
+        task.defer(function()
+            if Hub.Alive ~= false and S.instantEnabled then
+                applyNearPromptsRadius()
             end
         end)
     else
@@ -251,9 +303,9 @@ end)
 
 setInstantState(true)
 
--- 6. Far Click (Default: ON)
+-- 7. Far Click (Default: ON)
 local FAR_CLICK_LABEL = "🖱️ Far Click"
-local farClickBtn = F.createButton(miscPage, F.formatToggleText(FAR_CLICK_LABEL, true), 178)
+local farClickBtn = F.createButton(miscPage, F.formatToggleText(FAR_CLICK_LABEL, true), 212)
 UI.farClickBtn = farClickBtn
 
 farClickBtn.MouseButton1Click:Connect(function()
@@ -265,12 +317,12 @@ farClickBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-if F.setFarClickState then
+if F.setFarClickState and not S.farClickEnabled then
     F.setFarClickState(true, true)
 end
 
--- 7. Infinite Zoom (Default: ON)
-local infZoomBtn = F.createButton(miscPage, F.formatToggleText("🔭 Infinite Zoom", true), 212)
+-- 8. Infinite Zoom (Default: ON)
+local infZoomBtn = F.createButton(miscPage, F.formatToggleText("🔭 Infinite Zoom", true), 246)
 UI.infZoomBtn = infZoomBtn
 
 if not S.defaultMaxZoom or S.defaultMaxZoom <= 0 or S.defaultMaxZoom >= 99999 then
@@ -325,8 +377,8 @@ end)
 
 setInfZoomState(true)
 
--- 8. Anti-Void (Default: ON)
-local antiVoidBtn = F.createButton(miscPage, F.formatToggleText("🛡️ Anti-Void", true), 246)
+-- 9. Anti-Void (Default: ON)
+local antiVoidBtn = F.createButton(miscPage, F.formatToggleText("🛡️ Anti-Void", true), 280)
 UI.antiVoidBtn = antiVoidBtn
 
 local function setAntiVoidState(state)
@@ -354,8 +406,8 @@ end)
 
 setAntiVoidState(true)
 
--- 9. Anti-AFK (Default: ON)
-local antiAfkBtn = F.createButton(miscPage, F.formatToggleText("💤 Anti-AFK", S.antiAFK ~= false), 280)
+-- 10. Anti-AFK (Default: ON)
+local antiAfkBtn = F.createButton(miscPage, F.formatToggleText("💤 Anti-AFK", S.antiAFK ~= false), 314)
 UI.antiAfkBtn = antiAfkBtn
 
 antiAfkBtn.MouseButton1Click:Connect(function()
@@ -371,9 +423,9 @@ antiAfkBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- 10. Admin Guard (Default: Notify)
+-- 11. Admin Guard (Default: Notify)
 local GUARD_MODES = { "Notify", "Auto-Hop", "OFF" }
-local adminGuardBtn = F.createButton(miscPage, "🚨 Admin Guard: " .. tostring(S.adminGuardMode), 314)
+local adminGuardBtn = F.createButton(miscPage, "🚨 Admin Guard: " .. tostring(S.adminGuardMode), 348)
 UI.adminGuardBtn = adminGuardBtn
 
 adminGuardBtn.MouseButton1Click:Connect(function()
@@ -391,9 +443,9 @@ adminGuardBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- 11. Respawn & Rejoin
-local respawnBtn = createHalfButton("🔄 Respawn", 0.05, 348, THEME.CARD)
-local rejoinBtn = createHalfButton("🔁 Rejoin", 0.52, 348, THEME.PRIMARY)
+-- 12. Respawn & Rejoin
+local respawnBtn = createHalfButton("🔄 Respawn", 0.05, 382, THEME.CARD)
+local rejoinBtn = createHalfButton("🔁 Rejoin", 0.52, 382, THEME.PRIMARY)
 
 respawnBtn.MouseButton1Click:Connect(function()
     if S.freezeEnabled and F.setFreezeState then pcall(F.setFreezeState, false, true) end
@@ -425,9 +477,9 @@ rejoinBtn.MouseButton1Click:Connect(function()
     end)
 end)
 
--- 12. Hop Normal & Low Server
-local hopNormalBtn = createHalfButton("🌐 Hop Normal", 0.05, 380, THEME.CARD)
-local hopLowBtn = createHalfButton("🔉 Low Server", 0.52, 380, THEME.SECONDARY)
+-- 13. Hop Normal & Low Server
+local hopNormalBtn = createHalfButton("🌐 Hop Normal", 0.05, 414, THEME.CARD)
+local hopLowBtn = createHalfButton("🔉 Low Server", 0.52, 414, THEME.SECONDARY)
 
 local hoppingBusy = false
 local function fallbackServerHop(preferLow)
@@ -481,8 +533,8 @@ hopLowBtn.MouseButton1Click:Connect(function()
     if F.serverHop then F.serverHop(true) else fallbackServerHop(true) end
 end)
 
--- 13. Copy JobId
-local copyJobBtn = F.createButton(miscPage, "📋 Copy JobId (" .. tostring(S.serverId or "Server") .. ")", 412)
+-- 14. Copy JobId
+local copyJobBtn = F.createButton(miscPage, "📋 Copy JobId (" .. tostring(S.serverId or "Server") .. ")", 446)
 
 copyJobBtn.MouseButton1Click:Connect(function()
     local jid = tostring(game.JobId or "")
@@ -495,7 +547,7 @@ copyJobBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ============================================================================
--- AUTO-CONFIG UI LAYOUT PER PLACE ID (Main Window, Min Icon, Chat, Inspect)
+-- AUTO-CONFIG UI LAYOUT PER PLACE ID (Zero-Freeze Deferred Binding)
 -- ============================================================================
 local LAYOUT_FOLDER = tostring(S.SAVE_FOLDER or "DiLHub_CP")
 local LAYOUT_FILE = LAYOUT_FOLDER .. "/UILayouts.json"
@@ -507,19 +559,24 @@ local saveToken = 0
 local activeResizeLocks = 0
 local managedGripSet = setmetatable({}, { __mode = "k" })
 
-local function readAllLayoutsFromDisk()
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then return {} end
+local allLayoutsCache = {}
+local placeLayout = {}
+
+local function loadLayoutsOnce()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
     local ok, raw = pcall(function()
         if isfile(LAYOUT_FILE) then return readfile(LAYOUT_FILE) end
         return nil
     end)
-    if not ok or type(raw) ~= "string" or raw == "" then return {} end
+    if not ok or type(raw) ~= "string" or raw == "" then return end
     local okDec, data = pcall(function() return Svc.HttpService:JSONDecode(raw) end)
-    return (okDec and type(data) == "table") and data or {}
+    if okDec and type(data) == "table" then
+        allLayoutsCache = data
+        if type(data[PLACE_KEY]) == "table" then
+            placeLayout = data[PLACE_KEY]
+        end
+    end
 end
-
-local allLayoutsCache = readAllLayoutsFromDisk()
-local placeLayout = type(allLayoutsCache[PLACE_KEY]) == "table" and allLayoutsCache[PLACE_KEY] or {}
 
 local function flushPlaceLayoutNow()
     if not layoutDirty or type(writefile) ~= "function" then return end
@@ -528,10 +585,8 @@ local function flushPlaceLayoutNow()
         if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder(LAYOUT_FOLDER) then
             makefolder(LAYOUT_FOLDER)
         end
-        local latestAll = readAllLayoutsFromDisk()
-        latestAll[PLACE_KEY] = placeLayout
-        allLayoutsCache = latestAll
-        writefile(LAYOUT_FILE, Svc.HttpService:JSONEncode(latestAll))
+        allLayoutsCache[PLACE_KEY] = placeLayout
+        writefile(LAYOUT_FILE, Svc.HttpService:JSONEncode(allLayoutsCache))
     end)
 end
 
@@ -540,11 +595,11 @@ local function scheduleLayoutSave()
     layoutDirty = true
     saveToken = saveToken + 1
     local myToken = saveToken
-    task.delay(0.45, function()
+    task.delay(0.55, function()
         if Hub.Alive == false or myToken ~= saveToken then return end
         while Hub.Alive ~= false and myToken == saveToken
             and (activeResizeLocks > 0 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) do
-            task.wait(0.15)
+            task.wait(0.18)
         end
         if Hub.Alive == false or myToken ~= saveToken then return end
         flushPlaceLayoutNow()
@@ -714,184 +769,187 @@ local function bindResizableWindow(slotKey, win, cfg)
     entry.xs, entry.xo, entry.ys, entry.yo = initEnc.xs, initEnc.xo, initEnc.ys, initEnc.yo
     st.applying = false
 
-    local oldGrip = nil
-    for _, desc in ipairs(win:GetDescendants()) do
-        if desc:IsA("TextButton") and not managedGripSet[desc] and tostring(desc.Text):find("◢", 1, true) then
-            oldGrip = desc
-            break
-        end
-    end
-
-    if oldGrip then
-        local gripParent = oldGrip.Parent
-        local gFont, gTextSize, gColor, gZ = oldGrip.Font, oldGrip.TextSize, oldGrip.TextColor3, oldGrip.ZIndex
-        local gAnchor, gPos, gTrans = oldGrip.AnchorPoint, oldGrip.Position, oldGrip.TextTransparency
-        local gSize = (oldGrip.Size.X.Offset >= 14) and oldGrip.Size or UDim2.new(0, 22, 0, 22)
-
-        oldGrip.Text = ""
-        oldGrip.Size = UDim2.new(0, 0, 0, 0)
-        oldGrip.Active = false
-        oldGrip.Selectable = false
-
-        local managedGrip = Instance.new("TextButton", gripParent)
-        managedGripSet[managedGrip] = true
-        managedGrip.Name = F.randomString(8)
-        managedGrip.AnchorPoint = gAnchor
-        managedGrip.Position = gPos
-        managedGrip.Size = gSize
-        managedGrip.BackgroundTransparency = 1
-        managedGrip.Text = "◢"
-        managedGrip.Font = gFont
-        managedGrip.TextSize = gTextSize
-        managedGrip.TextColor3 = gColor
-        managedGrip.TextTransparency = gTrans
-        managedGrip.ZIndex = gZ + 1
-        managedGrip.Visible = oldGrip.Visible and not isMinimized()
-
-        track(oldGrip:GetPropertyChangedSignal("Visible"):Connect(function()
-            managedGrip.Visible = oldGrip.Visible and not isMinimized()
-        end))
-        track(oldGrip:GetPropertyChangedSignal("TextTransparency"):Connect(function()
-            managedGrip.TextTransparency = oldGrip.TextTransparency
-        end))
-
-        local activeInput, startPointer, startSize, startWinPos = nil, nil, nil, nil
-
-        local function finishResizeDrag()
-            if not activeInput then return end
-            activeInput = nil
-            if st.resizing then
-                st.resizing = false
-                activeResizeLocks = math.max(0, activeResizeLocks - 1)
-            end
-            entry.w, entry.h = st.w, st.h
-            local enc = encodePosition(win.Position)
-            entry.xs, entry.xo, entry.ys, entry.yo = enc.xs, enc.xo, enc.ys, enc.yo
-            if slotKey == "chat" and F.rebuildChatDisplay then
-                pcall(F.rebuildChatDisplay)
-            end
-            scheduleLayoutSave()
-        end
-
-        managedGrip.InputBegan:Connect(function(input)
-            if isMinimized() or activeInput then return end
-            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                if st.expandTw then
-                    pcall(function() st.expandTw:Cancel() end)
-                    st.expandTw = nil
-                end
-                st.expanding = false
-                st.transitionLock = false
-                activeInput = input
-                st.resizing = true
-                activeResizeLocks = activeResizeLocks + 1
-                startPointer = input.Position
-                startSize = Vector2.new(st.w, st.h)
-                startWinPos = win.Position
-
-                local stateConn
-                stateConn = input:GetPropertyChangedSignal("UserInputState"):Connect(function()
-                    if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
-                        if stateConn then stateConn:Disconnect() end
-                        if activeInput == input then finishResizeDrag() end
-                    end
-                end)
-            end
-        end)
-
-        track(Svc.UIS.InputChanged:Connect(function(input)
-            if not activeInput then return end
-            local isSame = (input == activeInput)
-                or (activeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
-            if not isSame then return end
-
-            local sf = getWindowScaleFactor(win)
-            local delta = input.Position - startPointer
-            local nextW, nextH = clampSizeToViewport(
-                startSize.X + (delta.X / sf),
-                startSize.Y + (delta.Y / sf),
-                sf, minW, maxW, minH, maxH
-            )
-            st.w, st.h = nextW, nextH
-            st.applying = true
-            local ap = win.AnchorPoint
-            if (ap.X ~= 0 or ap.Y ~= 0) and startWinPos then
-                local dx = (nextW - startSize.X) * ap.X * sf
-                local dy = (nextH - startSize.Y) * ap.Y * sf
-                win.Position = UDim2.new(
-                    startWinPos.X.Scale,
-                    math.floor(startWinPos.X.Offset + dx + 0.5),
-                    startWinPos.Y.Scale,
-                    math.floor(startWinPos.Y.Offset + dy + 0.5)
-                )
-            end
-            win.Size = UDim2.new(0, nextW, 0, nextH)
-            if F.clampGuiToViewport then pcall(F.clampGuiToViewport, win) end
-            st.applying = false
-        end))
-
-        track(Svc.UIS.InputEnded:Connect(function(input)
-            if input == activeInput then finishResizeDrag() end
-        end))
-    end
-
-    if cfg.hasBarMinimize then
-        local origClips = win.ClipsDescendants
+    task.defer(function()
+        if Hub.Alive == false or not win.Parent then return end
+        local oldGrip = nil
         for _, desc in ipairs(win:GetDescendants()) do
-            if desc:IsA("TextButton") and (desc.Text == "-" or desc.Text == "+") then
-                desc.MouseButton1Click:Connect(function()
-                    st.transitionLock = true
+            if desc:IsA("TextButton") and not managedGripSet[desc] and tostring(desc.Text):find("◢", 1, true) then
+                oldGrip = desc
+                break
+            end
+        end
+
+        if oldGrip then
+            local gripParent = oldGrip.Parent
+            local gFont, gTextSize, gColor, gZ = oldGrip.Font, oldGrip.TextSize, oldGrip.TextColor3, oldGrip.ZIndex
+            local gAnchor, gPos, gTrans = oldGrip.AnchorPoint, oldGrip.Position, oldGrip.TextTransparency
+            local gSize = (oldGrip.Size.X.Offset >= 14) and oldGrip.Size or UDim2.new(0, 22, 0, 22)
+
+            oldGrip.Text = ""
+            oldGrip.Size = UDim2.new(0, 0, 0, 0)
+            oldGrip.Active = false
+            oldGrip.Selectable = false
+
+            local managedGrip = Instance.new("TextButton", gripParent)
+            managedGripSet[managedGrip] = true
+            managedGrip.Name = F.randomString(8)
+            managedGrip.AnchorPoint = gAnchor
+            managedGrip.Position = gPos
+            managedGrip.Size = gSize
+            managedGrip.BackgroundTransparency = 1
+            managedGrip.Text = "◢"
+            managedGrip.Font = gFont
+            managedGrip.TextSize = gTextSize
+            managedGrip.TextColor3 = gColor
+            managedGrip.TextTransparency = gTrans
+            managedGrip.ZIndex = gZ + 1
+            managedGrip.Visible = oldGrip.Visible and not isMinimized()
+
+            track(oldGrip:GetPropertyChangedSignal("Visible"):Connect(function()
+                managedGrip.Visible = oldGrip.Visible and not isMinimized()
+            end))
+            track(oldGrip:GetPropertyChangedSignal("TextTransparency"):Connect(function()
+                managedGrip.TextTransparency = oldGrip.TextTransparency
+            end))
+
+            local activeInput, startPointer, startSize, startWinPos = nil, nil, nil, nil
+
+            local function finishResizeDrag()
+                if not activeInput then return end
+                activeInput = nil
+                if st.resizing then
+                    st.resizing = false
+                    activeResizeLocks = math.max(0, activeResizeLocks - 1)
+                end
+                entry.w, entry.h = st.w, st.h
+                local enc = encodePosition(win.Position)
+                entry.xs, entry.xo, entry.ys, entry.yo = enc.xs, enc.xo, enc.ys, enc.yo
+                if slotKey == "chat" and F.rebuildChatDisplay then
+                    pcall(F.rebuildChatDisplay)
+                end
+                scheduleLayoutSave()
+            end
+
+            managedGrip.InputBegan:Connect(function(input)
+                if isMinimized() or activeInput then return end
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
                     if st.expandTw then
                         pcall(function() st.expandTw:Cancel() end)
                         st.expandTw = nil
                     end
-                    task.defer(function()
-                        st.transitionLock = false
-                        if Hub.Alive == false or not win.Parent then return end
-                        if isMinimized() then
-                            st.expanding = false
-                            win.ClipsDescendants = origClips
-                            return
-                        end
-                        st.expanding = true
-                        win.ClipsDescendants = true
-                        local okTw, tw = pcall(function()
-                            return Svc.TweenService:Create(
-                                win,
-                                TweenInfo.new(cfg.expandDur or 0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-                                { Size = UDim2.new(0, st.w, 0, st.h) }
-                            )
-                        end)
-                        if okTw and tw then
-                            st.expandTw = tw
-                            tw.Completed:Connect(function()
-                                if st.expandTw == tw then
-                                    st.expandTw = nil
-                                    st.expanding = false
-                                    win.ClipsDescendants = origClips
-                                    if not isMinimized() and win.Parent then
-                                        st.applying = true
-                                        win.Size = UDim2.new(0, st.w, 0, st.h)
-                                        if F.clampGuiToViewport then pcall(F.clampGuiToViewport, win) end
-                                        st.applying = false
-                                    end
-                                end
-                            end)
-                            tw:Play()
-                        else
-                            st.expanding = false
-                            win.ClipsDescendants = origClips
-                            st.applying = true
-                            win.Size = UDim2.new(0, st.w, 0, st.h)
-                            if F.clampGuiToViewport then pcall(F.clampGuiToViewport, win) end
-                            st.applying = false
+                    st.expanding = false
+                    st.transitionLock = false
+                    activeInput = input
+                    st.resizing = true
+                    activeResizeLocks = activeResizeLocks + 1
+                    startPointer = input.Position
+                    startSize = Vector2.new(st.w, st.h)
+                    startWinPos = win.Position
+
+                    local stateConn
+                    stateConn = input:GetPropertyChangedSignal("UserInputState"):Connect(function()
+                        if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+                            if stateConn then stateConn:Disconnect() end
+                            if activeInput == input then finishResizeDrag() end
                         end
                     end)
-                end)
-                break
+                end
+            end)
+
+            track(Svc.UIS.InputChanged:Connect(function(input)
+                if not activeInput then return end
+                local isSame = (input == activeInput)
+                    or (activeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+                if not isSame then return end
+
+                local sf = getWindowScaleFactor(win)
+                local delta = input.Position - startPointer
+                local nextW, nextH = clampSizeToViewport(
+                    startSize.X + (delta.X / sf),
+                    startSize.Y + (delta.Y / sf),
+                    sf, minW, maxW, minH, maxH
+                )
+                st.w, st.h = nextW, nextH
+                st.applying = true
+                local ap = win.AnchorPoint
+                if (ap.X ~= 0 or ap.Y ~= 0) and startWinPos then
+                    local dx = (nextW - startSize.X) * ap.X * sf
+                    local dy = (nextH - startSize.Y) * ap.Y * sf
+                    win.Position = UDim2.new(
+                        startWinPos.X.Scale,
+                        math.floor(startWinPos.X.Offset + dx + 0.5),
+                        startWinPos.Y.Scale,
+                        math.floor(startWinPos.Y.Offset + dy + 0.5)
+                    )
+                end
+                win.Size = UDim2.new(0, nextW, 0, nextH)
+                if F.clampGuiToViewport then pcall(F.clampGuiToViewport, win) end
+                st.applying = false
+            end))
+
+            track(Svc.UIS.InputEnded:Connect(function(input)
+                if input == activeInput then finishResizeDrag() end
+            end))
+        end
+
+        if cfg.hasBarMinimize then
+            local origClips = win.ClipsDescendants
+            for _, desc in ipairs(win:GetDescendants()) do
+                if desc:IsA("TextButton") and (desc.Text == "-" or desc.Text == "+") then
+                    desc.MouseButton1Click:Connect(function()
+                        st.transitionLock = true
+                        if st.expandTw then
+                            pcall(function() st.expandTw:Cancel() end)
+                            st.expandTw = nil
+                        end
+                        task.defer(function()
+                            st.transitionLock = false
+                            if Hub.Alive == false or not win.Parent then return end
+                            if isMinimized() then
+                                st.expanding = false
+                                win.ClipsDescendants = origClips
+                                return
+                            end
+                            st.expanding = true
+                            win.ClipsDescendants = true
+                            local okTw, tw = pcall(function()
+                                return Svc.TweenService:Create(
+                                    win,
+                                    TweenInfo.new(cfg.expandDur or 0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+                                    { Size = UDim2.new(0, st.w, 0, st.h) }
+                                )
+                            end)
+                            if okTw and tw then
+                                st.expandTw = tw
+                                tw.Completed:Connect(function()
+                                    if st.expandTw == tw then
+                                        st.expandTw = nil
+                                        st.expanding = false
+                                        win.ClipsDescendants = origClips
+                                        if not isMinimized() and win.Parent then
+                                            st.applying = true
+                                            win.Size = UDim2.new(0, st.w, 0, st.h)
+                                            if F.clampGuiToViewport then pcall(F.clampGuiToViewport, win) end
+                                            st.applying = false
+                                        end
+                                    end
+                                end)
+                                tw:Play()
+                            else
+                                st.expanding = false
+                                win.ClipsDescendants = origClips
+                                st.applying = true
+                                win.Size = UDim2.new(0, st.w, 0, st.h)
+                                if F.clampGuiToViewport then pcall(F.clampGuiToViewport, win) end
+                                st.applying = false
+                            end
+                        end)
+                    end)
+                    break
+                end
             end
         end
-    end
+    end)
 
     track(win:GetPropertyChangedSignal("Visible"):Connect(function()
         if win.Visible and Hub.Alive ~= false then
@@ -934,6 +992,7 @@ local function bindResizableWindow(slotKey, win, cfg)
 end
 
 do
+    loadLayoutsOnce()
     local mainWin = resolveMainWindow()
     local minIcon = resolveMinimizeIcon(mainWin)
     if mainWin then UI.mainFrame = UI.mainFrame or mainWin end
@@ -951,36 +1010,40 @@ do
     if minIcon then
         bindPositionOnlyElement("icon", minIcon)
     end
-    if UI.chatWindow then
-        bindResizableWindow("chat", UI.chatWindow, {
-            defaultW = 300, defaultH = 230,
-            minW = 235, maxW = 650,
-            minH = 170, maxH = 520,
-            hasBarMinimize = true,
-            expandDur = 0.22,
-            isMinimized = function() return S.chatMinimized == true end
-        })
-    end
-    if UI.inspectWindow then
-        bindResizableWindow("inspect", UI.inspectWindow, {
-            defaultW = 340, defaultH = 275,
-            minW = 340, maxW = 650,
-            minH = 275, maxH = 520,
-            hasBarMinimize = true,
-            expandDur = 0.24,
-            isMinimized = function() return S.inspectMinimized == true end
-        })
-    end
 
-    task.delay(0.25, function()
+    task.defer(function()
+        if Hub.Alive == false then return end
+        if UI.chatWindow then
+            bindResizableWindow("chat", UI.chatWindow, {
+                defaultW = 300, defaultH = 230,
+                minW = 235, maxW = 650,
+                minH = 170, maxH = 520,
+                hasBarMinimize = true,
+                expandDur = 0.22,
+                isMinimized = function() return S.chatMinimized == true end
+            })
+        end
+        if UI.inspectWindow then
+            bindResizableWindow("inspect", UI.inspectWindow, {
+                defaultW = 340, defaultH = 275,
+                minW = 340, maxW = 650,
+                minH = 275, maxH = 520,
+                hasBarMinimize = true,
+                expandDur = 0.24,
+                isMinimized = function() return S.inspectMinimized == true end
+            })
+        end
+    end)
+
+    task.delay(0.2, function()
         if Hub.Alive ~= false then
             layoutReady = true
         end
     end)
 end
 
--- 14. Panic Unload [End]
-local panicBtn = F.createButton(miscPage, "⚠️ Panic Unload [End]", 446, THEME.DANGER)
+-- 15. Panic Unload [End]
+local panicBtn = F.createButton(miscPage, "⚠️ Panic Unload [End]", 480, THEME.DANGER)
 local unloadingNow = false
 
 local function triggerPanicUnload()
@@ -991,7 +1054,9 @@ local function triggerPanicUnload()
         flushPlaceLayoutNow()
     end
     layoutReady = false
-    promptScanToken = promptScanToken + 1
+    if S.freecamEnabled and F.setFreecamState then
+        pcall(F.setFreecamState, false)
+    end
     if S.farClickEnabled and F.setFarClickState then
         pcall(F.setFarClickState, false, true)
     end
@@ -1013,13 +1078,13 @@ end))
 
 track({
     Disconnect = function()
+        if camTypeConn then pcall(function() camTypeConn:Disconnect() end); camTypeConn = nil end
         if layoutReady and layoutDirty then
             flushPlaceLayoutNow()
         end
         layoutReady = false
         saveToken = saveToken + 1
         activeResizeLocks = 0
-        promptScanToken = promptScanToken + 1
         restorePromptDurations()
     end
 })
