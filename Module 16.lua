@@ -8,10 +8,11 @@ local track = F.TrackConn or function(c) return c end
 S.fpsBoosted = false
 if S.farClickEnabled == nil then S.farClickEnabled = true end
 
-if env.__nc_spoof_v4 then
-  env.__nc_spoof_v4.alive = false
-  env.__nc_spoof_v4.active = false
-  env.__nc_spoof_v4.handler = nil
+for _, hk in ipairs({ "__nc_spoof_v4", "__nc_farclick_v5", "__nc_farclick_v6", "__idx_farclick_v6" }) do
+  if type(env[hk]) == "table" then
+    env[hk].alive = false
+    env[hk].active = false
+  end
 end
 
 pcall(function()
@@ -47,6 +48,11 @@ local firePP = (type(fireproximityprompt) == "function" and fireproximityprompt)
 local fireSig = (type(firesignal) == "function" and firesignal) or nil
 local getConns = (type(getconnections) == "function" and getconnections) or nil
 local getCaller = (type(getcallingscript) == "function" and getcallingscript) or nil
+
+local plrMouse = nil
+pcall(function()
+  plrMouse = (S.player or rawLP):GetMouse()
+end)
 
 local function getProp(i, p)
   if not i then return false, nil end
@@ -117,6 +123,8 @@ local MESH_OBJ = { SpecialMesh = true, FileMesh = true }
 local STREAM_TGT = wset("SurfaceAppearance SpecialMesh FileMesh Texture Decal MaterialVariant Sky Sound BillboardGui SurfaceGui Humanoid VideoFrame")
 for k in pairs(BASE_PART) do STREAM_TGT[k] = true end
 for k in pairs(PLR_STRIP) do STREAM_TGT[k] = true end
+
+local IGNORE_SCR = wset("CameraModule Popper ZoomController Poppercam BaseCamera ClassicCamera TransparencyController VehicleCamera ControlModule ClickToMoveController Animate RbxCharacterSounds Sound BubbleChat ChatScript")
 
 local WS_PROPS = {
   ClientAnimatorThrottling = Enum.ClientAnimatorThrottlingMode.Enabled,
@@ -256,17 +264,17 @@ local st = {
   purged = 0, foliage = 0, acc = 0, lastPos = nil,
   queue = {}, matVars = {}, engLog = {}, objRestores = {}, charConns = {}, farConns = {}, pguiConn = nil,
   queued = wmap(), done = wmap(), dead = wmap(), culled = wmap(), parts = wmap(), objSeen = wmap(),
-  cds = wmap(), bbs = wmap(), cdConns = wmap(), cdTick = wmap()
+  cds = wmap(), bbs = wmap(), cdConns = wmap(), cdTick = wmap(), ppTick = wmap()
 }
 
 local FAR_LABEL = "🖱️ Far Click"
-local FAR_DIST, FAR_RAY, FAR_CLOSE = 100000, 5000, 4.5
+local FAR_DIST, FAR_RAY, FAR_CLOSE = 100000, 10000, 4.2
 
 local far = {
-  inNc = false, chars = {},
-  partChr = wmap(), chrPlr = wmap(),
+  inIdx = false, inNc = false, chars = {},
+  partChr = wmap(), chrPlr = wmap(), spoofParts = wmap(),
   incP = RaycastParams.new(), oneP = RaycastParams.new(),
-  pinPos = nil, pinExp = 0
+  activeChr = nil, activePart = nil, activeRealPos = nil, spoofExp = 0
 }
 far.incP.FilterType, far.incP.IgnoreWater = Enum.RaycastFilterType.Include, true
 far.oneP.FilterType, far.oneP.IgnoreWater = Enum.RaycastFilterType.Include, true
@@ -304,12 +312,78 @@ local function rawCast(origin, dir, params)
   return ok and res or nil
 end
 
-local function isCoreCam()
+local function isIgnoredCaller()
   if not getCaller then return false end
   local ok, scr = pcall(getCaller)
   if not ok or not scr then return false end
-  local okN, fn = pcall(function() return scr:GetFullName() end)
-  return okN and type(fn) == "string" and (fn:find("PlayerModule", 1, true) ~= nil or fn:find("Popper", 1, true) ~= nil)
+  local okN, nm = pcall(function() return scr.Name end)
+  if okN and IGNORE_SCR[nm] then return true end
+  local okP, pm = pcall(function() return scr:FindFirstAncestor("PlayerModule") end)
+  return okP and pm ~= nil
+end
+
+local function getCharRoot(chr)
+  return chr and (chr:FindFirstChild("HumanoidRootPart") or chr:FindFirstChild("UpperTorso") or chr:FindFirstChild("Torso") or chr:FindFirstChild("Head")) or nil
+end
+
+local function upgradeHitPart(chr, hp)
+  if not chr then return hp end
+  if hp and hp.Parent == chr and BASE_PART[hp.ClassName] then return hp end
+  if hp and hp:FindFirstChildOfClass("ClickDetector") then return hp end
+  return chr:FindFirstChild("UpperTorso") or chr:FindFirstChild("Torso") or chr:FindFirstChild("HumanoidRootPart") or chr:FindFirstChild("Head") or hp
+end
+
+local function clearFarSpoof()
+  table.clear(far.spoofParts)
+  far.activeChr, far.activePart, far.activeRealPos, far.spoofExp = nil, nil, nil, 0
+end
+
+local function activateSpoof(chr, hitPart, hitPos, holdSec)
+  if not chr or chr.Parent == nil then return end
+  local tRoot = getCharRoot(chr)
+  local myHrp = F.getHRP(S.player)
+  local rPos = (tRoot and tRoot.Position) or hitPos
+  local myPos = myHrp and myHrp.Position or nil
+  if not rPos or not myPos then return end
+
+  local bp = upgradeHitPart(chr, hitPart) or tRoot
+  if (rPos - myPos).Magnitude <= 10 then
+    if far.activeChr == chr then clearFarSpoof() end
+    return
+  end
+
+  local now = os.clock()
+  if far.activeChr ~= chr then
+    table.clear(far.spoofParts)
+    for _, d in ipairs(chr:GetDescendants()) do
+      if BASE_PART[d.ClassName] then far.spoofParts[d] = chr end
+    end
+    far.spoofExp = now + (holdSec or 1.0)
+  else
+    far.spoofExp = math.max(far.spoofExp, now + (holdSec or 1.0))
+  end
+  far.activeChr = chr
+  far.activePart = bp
+  far.activeRealPos = rPos
+end
+
+local function computeClosePos(myPos, rootPos)
+  local diff = rootPos - myPos
+  local d = diff.Magnitude
+  if d <= 10 then return nil end
+  return myPos + (diff.Unit * FAR_CLOSE)
+end
+
+local function makeShortRayResult(part, dirU)
+  if not part or not BASE_PART[part.ClassName] then return nil end
+  local u = (typeof(dirU) == "Vector3" and dirU.Magnitude > 0.01) and dirU.Unit or Vector3.new(0, 0, -1)
+  far.oneP.FilterDescendantsInstances = { part }
+  local oq = part.CanQuery
+  if not oq then pcall(function() part.CanQuery = true end) end
+  local pPos = part.Position
+  local syn = rawCast(pPos - (u * 3.5), u * 7.5, far.oneP)
+  if not oq then pcall(function() part.CanQuery = false end) end
+  return syn
 end
 
 local function rebuildFarChars()
@@ -326,15 +400,6 @@ local function rebuildFarChars()
   end
   far.chars = list
   far.incP.FilterDescendantsInstances = list
-end
-
-local function pinFarTarget(chr, fallbackPos, dur)
-  local root = chr and (chr:FindFirstChild("HumanoidRootPart") or chr:FindFirstChild("UpperTorso") or chr:FindFirstChild("Torso") or chr:FindFirstChild("Head"))
-  local p = (root and root.Position) or fallbackPos
-  if p then
-    far.pinPos = p
-    far.pinExp = os.clock() + (dur or 3.0)
-  end
 end
 
 local function expandCD(cd)
@@ -362,9 +427,10 @@ end
 local function expandBB(bb)
   if not bb or bb.ClassName ~= "BillboardGui" then return end
   local ad = bb.Adornee
-  local adMdl = ad and ad.Parent and ad:FindFirstAncestorOfClass("Model")
-  local onPlr = isClickBB(bb) or (adMdl ~= nil and Svc.Players:GetPlayerFromCharacter(adMdl) ~= nil)
-  if onPlr and bb.MaxDistance > 0 and bb.MaxDistance < FAR_DIST then
+  local mdl = (ad and ad.Parent and ad:FindFirstAncestorOfClass("Model")) or bb:FindFirstAncestorOfClass("Model")
+  local plr = mdl and Svc.Players:GetPlayerFromCharacter(mdl) or nil
+  local onOther = (plr ~= nil and isOtherPlr(plr)) or (isClickBB(bb) and mdl ~= S.player.Character)
+  if onOther and bb.MaxDistance > 0 and bb.MaxDistance < FAR_DIST then
     if st.bbs[bb] == nil then st.bbs[bb] = bb.MaxDistance end
     pcall(function() bb.MaxDistance = FAR_DIST end)
   end
@@ -379,7 +445,7 @@ local function restoreFarProps()
   for cd, d in pairs(st.cds) do
     if cd and cd.Parent ~= nil then pcall(function() cd.MaxActivationDistance = d end) end
   end
-  table.clear(st.cds); table.clear(st.cdTick)
+  table.clear(st.cds); table.clear(st.cdTick); table.clear(st.ppTick)
   for bb, d in pairs(st.bbs) do
     if bb and bb.Parent ~= nil then pcall(function() bb.MaxDistance = d end) end
   end
@@ -388,7 +454,10 @@ end
 
 local function applyFarDesc(d, chr)
   if BASE_PART[d.ClassName] then
-    if chr then far.partChr[d] = chr end
+    if chr then
+      far.partChr[d] = chr
+      if far.activeChr == chr then far.spoofParts[d] = chr end
+    end
     if S.fpsBoosted then
       local o = st.parts[d]
       pcall(function() d.CanQuery = (o and o.CanQuery ~= nil) and o.CanQuery or true end)
@@ -632,7 +701,7 @@ local function updateCrowdCull()
   for _, p in ipairs(Svc.Players:GetPlayers()) do
     if isOtherPlr(p) and p.Character and p.Character.Parent ~= nil then
       local chr, uid = p.Character, p.UserId
-      local hrp = chr:FindFirstChild("HumanoidRootPart") or chr:FindFirstChild("Head")
+      local hrp = getCharRoot(chr)
       local isFr = (S.friendCache and S.friendCache[uid] == true)
       local lim = st.culled[chr] and (isFr and 242 or 102) or (isFr and 260 or 115)
       local want = not S.farClickEnabled and not (specUid and uid == specUid) and hrp ~= nil and ((hrp.Position - ref).Magnitude > lim)
@@ -683,9 +752,12 @@ track(Svc.Players.PlayerAdded:Connect(function(p)
   end
 end))
 track(Svc.Players.PlayerRemoving:Connect(function(p)
-  if p and p.Character and st.farConns[p.Character] then
-    pcall(function() st.farConns[p.Character]:Disconnect() end)
-    st.farConns[p.Character] = nil
+  if p and p.Character then
+    if st.farConns[p.Character] then
+      pcall(function() st.farConns[p.Character]:Disconnect() end)
+      st.farConns[p.Character] = nil
+    end
+    if far.activeChr == p.Character then clearFarSpoof() end
   end
   local list = p and st.charConns[p.UserId]
   if list then
@@ -745,10 +817,10 @@ local function findCharFromInst(inst)
 end
 
 local function findNearestOtherCharAt(pos, maxRad)
-  local bestC, bestD = nil, maxRad or 7.0
+  local bestC, bestD = nil, maxRad or 7.5
   for i = 1, #far.chars do
     local chr = far.chars[i]
-    local hrp = chr and chr.Parent and (chr:FindFirstChild("HumanoidRootPart") or chr:FindFirstChild("Torso") or chr:FindFirstChild("UpperTorso"))
+    local hrp = getCharRoot(chr)
     if hrp then
       local d = (hrp.Position - pos).Magnitude
       if d <= bestD then bestC, bestD = chr, d end
@@ -768,9 +840,14 @@ local function resolvePartCD(inst, rootStop)
   return rootStop and rootStop:FindFirstChildWhichIsA("ClickDetector", true) or nil
 end
 
-local function isWorldBlocker(i)
+local function isSolidOpaqueBlocker(i)
   if not i then return false end
-  if i == Svc.Workspace.Terrain or (i.CanCollide and i.Transparency < 0.08) then return true end
+  if i == Svc.Workspace.Terrain then return true end
+  local ltm = 0
+  pcall(function() ltm = i.LocalTransparencyModifier end)
+  if i.CanCollide and i.Transparency < 0.15 and ltm < 0.35 then
+    return true
+  end
   if i:FindFirstChildOfClass("SurfaceGui") then return true end
   local cd = resolvePartCD(i)
   if cd and not findNearestOtherCharAt(i.Position, 7.5) then return true end
@@ -786,11 +863,11 @@ local function isBlockedBySolid(orig, dirU, dist)
   for i = 1, #far.chars do ex[#ex + 1] = far.chars[i] end
   local wp = RaycastParams.new()
   wp.FilterType, wp.IgnoreWater = Enum.RaycastFilterType.Exclude, true
-  for _ = 1, 8 do
+  for _ = 1, 12 do
     wp.FilterDescendantsInstances = ex
     local r = rawCast(orig, dirU * len, wp)
     if not r or not r.Instance then return false end
-    if isWorldBlocker(r.Instance) then return true end
+    if isSolidOpaqueBlocker(r.Instance) then return true end
     ex[#ex + 1] = r.Instance
   end
   return false
@@ -798,12 +875,13 @@ end
 
 local function castFarCharRay(orig, dirU)
   if #far.chars == 0 then rebuildFarChars() end
-  if #far.chars == 0 then return nil, nil end
+  if #far.chars == 0 then return nil, nil, false end
 
+  local pierced = false
   local ex = S.player and S.player.Character and { S.player.Character } or {}
   local wp = RaycastParams.new()
   wp.FilterType, wp.IgnoreWater = Enum.RaycastFilterType.Exclude, true
-  for _ = 1, 8 do
+  for _ = 1, 12 do
     wp.FilterDescendantsInstances = ex
     local wr = rawCast(orig, dirU * FAR_RAY, wp)
     if not wr or not wr.Instance then break end
@@ -811,12 +889,14 @@ local function castFarCharRay(orig, dirU)
     local _, chr = findCharFromInst(hitI)
     if chr then
       local ghost = hitI.Transparency >= 0.95 and math.max(hitI.Size.X, hitI.Size.Y, hitI.Size.Z) > 7 and not resolvePartCD(hitI, chr)
-      if not ghost then return chr, wr end
+      if not ghost then return chr, wr, pierced end
+      pierced = true
       ex[#ex + 1] = hitI
     else
       local nearChr = resolvePartCD(hitI) and findNearestOtherCharAt(wr.Position, 7.5) or nil
-      if nearChr then return nearChr, wr end
-      if isWorldBlocker(hitI) then return nil, nil end
+      if nearChr then return nearChr, wr, pierced end
+      if isSolidOpaqueBlocker(hitI) then break end
+      pierced = true
       ex[#ex + 1] = hitI
     end
   end
@@ -824,20 +904,22 @@ local function castFarCharRay(orig, dirU)
   local cr = rawCast(orig, dirU * FAR_RAY, far.incP)
   if cr and cr.Instance then
     local _, c = findCharFromInst(cr.Instance)
-    if c and not isBlockedBySolid(orig, dirU, (cr.Position - orig).Magnitude) then return c, cr end
+    if c and not isBlockedBySolid(orig, dirU, (cr.Position - orig).Magnitude) then
+      return c, cr, true
+    end
   end
 
   local bChr, bRoot, bPos, bSc = nil, nil, nil, math.huge
   for i = 1, #far.chars do
     local chr = far.chars[i]
     if chr and chr.Parent ~= nil then
-      local root = chr:FindFirstChild("UpperTorso") or chr:FindFirstChild("Torso") or chr:FindFirstChild("HumanoidRootPart") or chr:FindFirstChild("Head")
+      local root = getCharRoot(chr)
       if root then
         local v = root.Position - orig
         local al = v:Dot(dirU)
-        if al > 18 and al < FAR_RAY then
+        if al > 12 and al < FAR_RAY then
           local perp = (v - (dirU * al)).Magnitude
-          if perp <= math.clamp(1.8 + (al * 0.014), 1.8, 8.5) and perp < bSc and not isBlockedBySolid(orig, v.Unit, v.Magnitude) then
+          if perp <= math.clamp(1.8 + (al * 0.016), 1.8, 10.5) and perp < bSc and not isBlockedBySolid(orig, v.Unit, v.Magnitude) then
             bChr, bRoot, bPos, bSc = chr, root, root.Position, perp
           end
         end
@@ -850,29 +932,55 @@ local function castFarCharRay(orig, dirU)
     local sr = rawCast(orig, su * (sv.Magnitude + 6), far.incP)
     if sr and sr.Instance then
       local _, sc = findCharFromInst(sr.Instance)
-      if sc then return sc, sr end
+      if sc then return sc, sr, true end
     end
-    far.oneP.FilterDescendantsInstances = { bRoot }
-    local oq = bRoot.CanQuery
-    if not oq then pcall(function() bRoot.CanQuery = true end) end
-    local synR = rawCast(bPos - (su * 5), su * 10, far.oneP)
-    if not oq then pcall(function() bRoot.CanQuery = false end) end
-    if synR then return bChr, synR end
+    local synR = makeShortRayResult(bRoot, su)
+    if synR then return bChr, synR, true end
   end
-  return nil, nil
+  return nil, nil, false
+end
+
+local function viewportRayAtCursor()
+  local cam = Svc.Workspace.CurrentCamera or S.camera
+  if not cam then return nil end
+  local ml = Svc.UIS:GetMouseLocation()
+  return cam:ViewportPointToRay(ml.X, ml.Y), ml
 end
 
 local function tapRay(gx, gy)
   local cam = Svc.Workspace.CurrentCamera or S.camera
-  if not cam then return nil, nil end
+  if not cam then return nil, nil, false end
   local ins = Vector2.zero
   pcall(function() ins = Svc.GuiService:GetGuiInset() end)
   local vr = cam:ViewportPointToRay(gx + ins.X, gy + ins.Y)
   return castFarCharRay(vr.Origin, vr.Direction.Unit)
 end
 
-local function triggerFarCharInteract(chr, hitPart, hitPos)
+local function fireSignalAndConns(sig, arg1)
+  if not sig then return end
+  if fireSig then pcall(fireSig, sig, arg1) end
+  if getConns then
+    local okC, cs = pcall(getConns, sig)
+    if okC and type(cs) == "table" then
+      for _, cn in ipairs(cs) do
+        if type(cn.Fire) == "function" then
+          pcall(cn.Fire, cn, arg1)
+        elseif type(cn.Function) == "function" then
+          task.spawn(cn.Function, arg1)
+        end
+      end
+    end
+  end
+end
+
+local function triggerFarCharInteract(chr, hitPart, hitPos, tapStartT, pierced)
   if not chr or chr.Parent == nil or not hitPart then return end
+  local myHrp = F.getHRP(S.player)
+  local tRoot = getCharRoot(chr)
+  local realCharDist = (myHrp and tRoot) and (tRoot.Position - myHrp.Position).Magnitude or FAR_RAY
+  local cam = Svc.Workspace.CurrentCamera or S.camera
+  local camDist = (cam and tRoot) and (tRoot.Position - cam.CFrame.Position).Magnitude or FAR_RAY
+
   local cds, seen = {}, {}
   local function push(cd)
     if cd and cd:IsA("ClickDetector") and not seen[cd] then seen[cd] = true; cds[#cds + 1] = cd end
@@ -884,24 +992,22 @@ local function triggerFarCharInteract(chr, hitPart, hitPos)
 
   if #cds > 0 then
     for i = 1, #cds do expandCD(cds[i]) end
-    task.delay(0.06, function()
+    task.spawn(function()
+      task.wait(0.05)
       if Hub.Alive == false or not S.farClickEnabled then return end
       for i = 1, #cds do
         local cd = cds[i]
-        if cd and cd.Parent ~= nil and (os.clock() - (st.cdTick[cd] or 0)) > 0.22 then
-          st.cdTick[cd] = os.clock()
+        local origMax = st.cds[cd] or 32
+        local needForce = pierced or (realCharDist > origMax) or (camDist > 850)
+        if cd and cd.Parent ~= nil and (st.cdTick[cd] or 0) < (tapStartT - 0.02) and needForce then
+          pcall(fireSignalAndConns, cd.MouseHoverEnter, S.player)
           if fireCD then
             if not pcall(fireCD, cd, 0) then pcall(fireCD, cd) end
-          elseif fireSig then
-            pcall(fireSig, cd.MouseClick, S.player)
-          elseif getConns then
-            local okC, cs = pcall(getConns, cd.MouseClick)
-            if okC and type(cs) == "table" then
-              for _, cn in ipairs(cs) do
-                if type(cn.Fire) == "function" then pcall(cn.Fire, cn, S.player)
-                elseif type(cn.Function) == "function" then task.spawn(cn.Function, S.player) end
-              end
-            end
+          end
+          task.wait(0.03)
+          if cd.Parent ~= nil and (st.cdTick[cd] or 0) < (tapStartT - 0.02) then
+            st.cdTick[cd] = os.clock()
+            fireSignalAndConns(cd.MouseClick, S.player)
           end
         end
       end
@@ -909,7 +1015,6 @@ local function triggerFarCharInteract(chr, hitPart, hitPos)
     return
   end
 
-  if not firePP then return end
   local pp = hitPart:FindFirstChildOfClass("ProximityPrompt")
   if not (pp and pp.Enabled) then
     pp = nil
@@ -917,14 +1022,14 @@ local function triggerFarCharInteract(chr, hitPart, hitPos)
       if d:IsA("ProximityPrompt") and d.Enabled then pp = d; break end
     end
   end
-  if not pp then return end
-  local myHrp = F.getHRP(S.player)
-  local tPos = hitPos or hitPart.Position
-  if (not myHrp) or ((tPos - myHrp.Position).Magnitude > pp.MaxActivationDistance) then
+  if pp and (pierced or realCharDist > pp.MaxActivationDistance) then
+    if (os.clock() - (st.ppTick[pp] or 0)) <= 0.25 then return end
+    st.ppTick[pp] = os.clock()
     local od, ol = pp.MaxActivationDistance, pp.RequiresLineOfSight
     pcall(function() pp.MaxActivationDistance, pp.RequiresLineOfSight = FAR_DIST, false end)
-    pcall(firePP, pp)
-    task.delay(0.15, function()
+    if firePP then pcall(firePP, pp) end
+    pcall(fireSignalAndConns, pp.Triggered, S.player)
+    task.delay(0.16, function()
       if pp and pp.Parent ~= nil then pcall(function() pp.MaxActivationDistance, pp.RequiresLineOfSight = od, ol end) end
     end)
   end
@@ -937,9 +1042,12 @@ track(Svc.UIS.InputBegan:Connect(function(inp)
   if (ut ~= Enum.UserInputType.MouseButton1 and ut ~= Enum.UserInputType.Touch) or Svc.UIS:GetFocusedTextBox() then return end
   local gx, gy = inp.Position.X, inp.Position.Y
   if isOn2dUi(gx, gy) then return end
-  local chr, cr = tapRay(gx, gy)
-  if chr and cr then pinFarTarget(chr, cr.Position, 3.5) end
-  pendingTaps[inp] = { pos = Vector2.new(gx, gy), t = os.clock(), chr = chr, part = cr and cr.Instance or nil, hitPos = cr and cr.Position or nil }
+  local chr, cr, pierced = tapRay(gx, gy)
+  if chr and cr then activateSpoof(chr, cr.Instance, cr.Position, 12.0) end
+  pendingTaps[inp] = {
+    pos = Vector2.new(gx, gy), t = os.clock(),
+    chr = chr, part = cr and cr.Instance or nil, hitPos = cr and cr.Position or nil, pierced = pierced
+  }
 end))
 
 track(Svc.UIS.InputEnded:Connect(function(inp)
@@ -948,87 +1056,275 @@ track(Svc.UIS.InputEnded:Connect(function(inp)
   pendingTaps[inp] = nil
   if not S.farClickEnabled or S.clickTpEnabled or Hub.Alive == false then return end
   local ep = Vector2.new(inp.Position.X, inp.Position.Y)
-  if (ep - rec.pos).Magnitude > 16 or (os.clock() - rec.t) > 0.5 or isOn2dUi(ep.X, ep.Y) then return end
-  local hChr, hPart, hPos = rec.chr, rec.part, rec.hitPos
+  if (ep - rec.pos).Magnitude > 16 or (os.clock() - rec.t) > 0.55 or isOn2dUi(ep.X, ep.Y) then return end
+  local hChr, hPart, hPos, pierced = rec.chr, rec.part, rec.hitPos, rec.pierced
   if not hChr or hChr.Parent == nil then
-    local c2, r2 = tapRay(ep.X, ep.Y)
-    if c2 and r2 and r2.Instance then hChr, hPart, hPos = c2, r2.Instance, r2.Position end
+    local c2, r2, p2 = tapRay(ep.X, ep.Y)
+    if c2 and r2 and r2.Instance then hChr, hPart, hPos, pierced = c2, r2.Instance, r2.Position, p2 end
   end
   if not hChr or not hPart or hChr.Parent == nil then return end
-  pinFarTarget(hChr, hPos, 4.0)
-  triggerFarCharInteract(hChr, hPart, hPos)
+  activateSpoof(hChr, hPart, hPos, 12.0)
+  triggerFarCharInteract(hChr, hPart, hPos, rec.t, pierced)
 end))
 
-local lastRegT = 0
+local lastRegT, lastHovT = 0, 0
 track(Svc.RunService.Heartbeat:Connect(function()
   if not S.farClickEnabled or Hub.Alive == false then return end
   local now = os.clock()
-  if (now - lastRegT) >= 0.9 then lastRegT = now; rebuildFarChars() end
+  if (now - lastRegT) >= 0.85 then
+    lastRegT = now
+    rebuildFarChars()
+  end
+  if far.activeChr and (now > far.spoofExp or far.activeChr.Parent == nil) then
+    clearFarSpoof()
+  end
+  if not S.clickTpEnabled and Svc.UIS.MouseEnabled and (now - lastHovT) >= 0.05 then
+    lastHovT = now
+    local vr, ml = viewportRayAtCursor()
+    if vr and ml then
+      local ins = Vector2.zero
+      pcall(function() ins = Svc.GuiService:GetGuiInset() end)
+      if not isOn2dUi(ml.X - ins.X, ml.Y - ins.Y) then
+        local hc, hr = castFarCharRay(vr.Origin, vr.Direction.Unit)
+        if hc and hr and hr.Instance then
+          activateSpoof(hc, hr.Instance, hr.Position, 0.45)
+        end
+      end
+    end
+  end
 end))
 
-local NC_KINDS = { Raycast = 1, DistanceFromCharacter = 2, FindPartOnRay = 3, FindPartOnRayWithIgnoreList = 3, FindPartOnRayWithWhitelist = 3 }
-pcall(function()
-  if type(hookmetamethod) ~= "function" or type(checkcaller) ~= "function" or type(getnamecallmethod) ~= "function" then return end
-  local wrapC = (type(newcclosure) == "function") and newcclosure or function(fn) return fn end
-  local ncCtl = env.__nc_farclick_v5 or { installed = false, alive = false, active = false, post = nil }
-  env.__nc_farclick_v5 = ncCtl
+local IDX_KEYS = { Target = 1, Hit = 2, Position = 3, CFrame = 4 }
+local NC_KINDS = {
+  Raycast = 1,
+  DistanceFromCharacter = 2,
+  FindPartOnRay = 3,
+  FindPartOnRayWithIgnoreList = 3,
+  FindPartOnRayWithWhitelist = 3,
+  GetPivot = 4
+}
 
-  local function isForwardCamRay(orig, dir)
-    local cam = Svc.Workspace.CurrentCamera or S.camera
-    if not cam then return false, nil end
-    local cf = cam.CFrame
-    local cp = cf.Position
-    local dx, dy, dz = orig.X - cp.X, orig.Y - cp.Y, orig.Z - cp.Z
-    if (dx * dx + dy * dy + dz * dz) > 36 then return false, nil end
+pcall(function()
+  if type(hookmetamethod) ~= "function" or type(checkcaller) ~= "function" then return end
+  local wrapC = (type(newcclosure) == "function") and newcclosure or function(fn) return fn end
+
+  local idxCtl = env.__idx_farclick_v6 or { installed = false, alive = false, active = false, handle = nil }
+  env.__idx_farclick_v6 = idxCtl
+
+  local function spoofPartVal(oldIdx, k, part, chr, realVal)
+    if S.clickTpEnabled or os.clock() > far.spoofExp or chr.Parent == nil or isIgnoredCaller() then return nil end
+    local myHrp = F.getHRP(S.player)
+    local tRoot = getCharRoot(chr)
+    if not myHrp or not tRoot then return nil end
+    local myPos = oldIdx(myHrp, "Position")
+    local rootPos = oldIdx(tRoot, "Position")
+    local baseSp = computeClosePos(myPos, rootPos)
+    if not baseSp then return nil end
+    if k == 3 then
+      return baseSp + (realVal - rootPos)
+    end
+    return (realVal - realVal.Position) + (baseSp + (realVal.Position - rootPos))
+  end
+
+  local function spoofMouseVal(oldIdx, k, mObj, realVal)
+    if S.clickTpEnabled or isIgnoredCaller() then return nil end
+    local origTgt = (k == 1 and realVal) or oldIdx(mObj, "Target")
+    local myHrp = F.getHRP(S.player)
+    local myPos = myHrp and oldIdx(myHrp, "Position") or nil
+
+    if origTgt then
+      local _, oc = findCharFromInst(origTgt)
+      if oc then
+        local tRoot = getCharRoot(oc)
+        local rPos = tRoot and oldIdx(tRoot, "Position") or nil
+        if myPos and rPos and (rPos - myPos).Magnitude <= 10 then
+          if k == 1 and origTgt:FindFirstAncestorOfClass("Accessory") then
+            return upgradeHitPart(oc, origTgt)
+          end
+          return nil
+        end
+        activateSpoof(oc, origTgt, rPos, 4.0)
+        if k == 1 then return upgradeHitPart(oc, origTgt) end
+        local sp = (myPos and rPos) and computeClosePos(myPos, rPos) or nil
+        return sp and CFrame.new(sp) or nil
+      end
+    end
+
+    local vr, ml = viewportRayAtCursor()
+    if not vr or not ml then return nil end
+    local ins = Vector2.zero
+    pcall(function() ins = Svc.GuiService:GetGuiInset() end)
+    if isOn2dUi(ml.X - ins.X, ml.Y - ins.Y) then return nil end
+
+    local fc, fr = castFarCharRay(vr.Origin, vr.Direction.Unit)
+    if not fc or not fr or not fr.Instance then return nil end
+    local tRoot = getCharRoot(fc)
+    local rPos = (tRoot and oldIdx(tRoot, "Position")) or fr.Position
+    activateSpoof(fc, fr.Instance, rPos, 4.0)
+    if k == 1 then return upgradeHitPart(fc, fr.Instance) end
+    local sp = (myPos and rPos) and computeClosePos(myPos, rPos) or rPos
+    return CFrame.new(sp)
+  end
+
+  idxCtl.handle = function(oldIdx, self, key, k)
+    if far.inIdx then return oldIdx(self, key) end
+    if k >= 3 then
+      local chr = far.spoofParts[self]
+      if not chr then return oldIdx(self, key) end
+      local realVal = oldIdx(self, key)
+      far.inIdx = true
+      local ok, rep = pcall(spoofPartVal, oldIdx, k, self, chr, realVal)
+      far.inIdx = false
+      if ok and rep ~= nil then return rep end
+      return realVal
+    end
+    if not plrMouse or self ~= plrMouse then return oldIdx(self, key) end
+    local realVal = oldIdx(self, key)
+    far.inIdx = true
+    local ok, rep = pcall(spoofMouseVal, oldIdx, k, self, realVal)
+    far.inIdx = false
+    if ok and rep ~= nil then return rep end
+    return realVal
+  end
+
+  idxCtl.alive, idxCtl.active = true, (S.farClickEnabled == true)
+  if not idxCtl.installed then
+    local oldIdx
+    oldIdx = hookmetamethod(game, "__index", wrapC(function(self, key)
+      if not idxCtl.alive or not idxCtl.active or checkcaller() then
+        return oldIdx(self, key)
+      end
+      local k = IDX_KEYS[key]
+      if not k or not idxCtl.handle then
+        return oldIdx(self, key)
+      end
+      return idxCtl.handle(oldIdx, self, key, k)
+    end))
+    idxCtl.installed = true
+  end
+
+  if type(getnamecallmethod) ~= "function" then return end
+  local ncCtl = env.__nc_farclick_v6 or { installed = false, alive = false, active = false, post = nil }
+  env.__nc_farclick_v6 = ncCtl
+
+  local function isClickOrCamRay(orig, dir)
     local dm = dir.Magnitude
-    if dm < 6 or dm > 1800 then return false, nil end
+    if dm < 3 or dm > 15000 then return false, nil end
     local u = dir.Unit
-    return (u:Dot(cf.LookVector) >= 0.2), u
+    local cam = Svc.Workspace.CurrentCamera or S.camera
+    if cam then
+      local cf = cam.CFrame
+      local cp = cf.Position
+      local dx, dy, dz = orig.X - cp.X, orig.Y - cp.Y, orig.Z - cp.Z
+      if (dx * dx + dy * dy + dz * dz) <= 64 and u:Dot(cf.LookVector) >= 0.15 then
+        return true, u
+      end
+    end
+    if far.activeChr and os.clock() <= far.spoofExp then
+      local myHrp = F.getHRP(S.player)
+      if myHrp and (orig - myHrp.Position).Magnitude <= 9 then
+        return true, u
+      end
+    end
+    return false, nil
   end
 
   ncCtl.post = function(kind, self, r1, r2, r3, r4, argc, a1, a2, a3)
-    if far.inNc then return nil end
+    if S.clickTpEnabled or isIgnoredCaller() then return nil end
+
     if kind == 1 and (self == rawWs or self == Svc.Workspace) and typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
+      local myHrp = F.getHRP(S.player)
+      local myPos = myHrp and myHrp.Position or nil
       if r1 and r1.Instance then
         local _, oc = findCharFromInst(r1.Instance)
-        if oc then pinFarTarget(oc, r1.Position, 3.0); return nil end
-        if r1.Instance == Svc.Workspace.Terrain or r1.Instance.CanCollide or r1.Instance.Transparency < 0.25 or isWorldBlocker(r1.Instance) then
-          return nil
+        if oc then
+          local tRoot = getCharRoot(oc)
+          local charDist = (myPos and tRoot) and (tRoot.Position - myPos).Magnitude or 0
+          if charDist <= 10 and r1.Distance <= 25 then
+            if r1.Instance:FindFirstAncestorOfClass("Accessory") then
+              return makeShortRayResult(upgradeHitPart(oc, r1.Instance), a2.Unit)
+            end
+            return nil
+          end
+          activateSpoof(oc, r1.Instance, r1.Position, 4.0)
+          local bp = r1.Instance:FindFirstAncestorOfClass("Accessory") and upgradeHitPart(oc, r1.Instance) or r1.Instance
+          return makeShortRayResult(bp, a2.Unit) or r1
         end
+        if isSolidOpaqueBlocker(r1.Instance) then return nil end
       end
-      local okR, uDir = isForwardCamRay(a1, a2)
-      if not okR or not uDir or isCoreCam() then return nil end
+
+      local okR, uDir = isClickOrCamRay(a1, a2)
+      if not okR or not uDir then return nil end
+
       if argc >= 3 and typeof(a3) == "RaycastParams" then
         local ext = rawCast(a1, uDir * FAR_RAY, a3)
         if ext and ext.Instance then
           local _, ec = findCharFromInst(ext.Instance)
-          if ec then pinFarTarget(ec, ext.Position, 3.0); return ext end
+          if not ec and (a3.FilterType == Enum.RaycastFilterType.Include or resolvePartCD(ext.Instance)) then
+            ec = findNearestOtherCharAt(ext.Position, 8.0)
+          end
+          if ec then
+            activateSpoof(ec, ext.Instance, ext.Position, 4.0)
+            local bp = ext.Instance:FindFirstAncestorOfClass("Accessory") and upgradeHitPart(ec, ext.Instance) or ext.Instance
+            return makeShortRayResult(bp, uDir) or ext
+          end
         end
       end
+
       local fc, fr = castFarCharRay(a1, uDir)
-      if fc and fr and typeof(fr) == "RaycastResult" then
-        pinFarTarget(fc, fr.Position, 3.0)
-        return fr
+      if fc and fr and fr.Instance then
+        activateSpoof(fc, fr.Instance, fr.Position, 4.0)
+        local bp = upgradeHitPart(fc, fr.Instance)
+        return makeShortRayResult(bp, uDir) or (typeof(fr) == "RaycastResult" and fr or nil)
       end
+
     elseif kind == 2 and (self == rawLP or self == S.player) and typeof(a1) == "Vector3" then
-      if type(r1) == "number" and r1 > 8 and far.pinPos and os.clock() <= far.pinExp and (a1 - far.pinPos).Magnitude <= 20 then
-        return FAR_CLOSE
+      if type(r1) == "number" and r1 > 10 and far.activeChr and os.clock() <= far.spoofExp then
+        local tRoot = getCharRoot(far.activeChr)
+        local rPos = (tRoot and tRoot.Position) or far.activeRealPos
+        local myHrp = F.getHRP(S.player)
+        local sp = (myHrp and rPos) and computeClosePos(myHrp.Position, rPos) or nil
+        if (rPos and (a1 - rPos).Magnitude <= 20) or (sp and (a1 - sp).Magnitude <= 10) then
+          return FAR_CLOSE
+        end
       end
+
     elseif kind == 3 and (self == rawWs or self == Svc.Workspace) and typeof(a1) == "Ray" then
+      local myHrp = F.getHRP(S.player)
+      local myPos = myHrp and myHrp.Position or nil
       if r1 then
         local _, oc = findCharFromInst(r1)
-        if oc then pinFarTarget(oc, r2, 3.0); return nil end
-        if r1 == Svc.Workspace.Terrain or r1.CanCollide or r1.Transparency < 0.25 or isWorldBlocker(r1) then
-          return nil
+        if oc then
+          local tRoot = getCharRoot(oc)
+          local charDist = (myPos and tRoot) and (tRoot.Position - myPos).Magnitude or 0
+          if charDist <= 10 then return nil end
+          activateSpoof(oc, r1, r2, 4.0)
+          local bp = upgradeHitPart(oc, r1)
+          local closeSp = (myPos and tRoot) and computeClosePos(myPos, tRoot.Position) or r2
+          return bp, closeSp, (r3 or -a1.Direction.Unit), (r4 or bp.Material)
         end
+        if isSolidOpaqueBlocker(r1) then return nil end
       end
-      local okR, uDir = isForwardCamRay(a1.Origin, a1.Direction)
-      if not okR or not uDir or isCoreCam() then return nil end
+
+      local okR, uDir = isClickOrCamRay(a1.Origin, a1.Direction)
+      if not okR or not uDir then return nil end
       local fc, fr = castFarCharRay(a1.Origin, uDir)
       if fc and fr and fr.Instance then
-        pinFarTarget(fc, fr.Position, 3.0)
-        return fr.Instance, fr.Position, (fr.Normal or -uDir), (fr.Material or fr.Instance.Material)
+        activateSpoof(fc, fr.Instance, fr.Position, 4.0)
+        local bp = upgradeHitPart(fc, fr.Instance)
+        local tRoot = getCharRoot(fc)
+        local closeSp = (myPos and tRoot and computeClosePos(myPos, tRoot.Position)) or fr.Position
+        return bp, closeSp, (fr.Normal or -uDir), (fr.Material or bp.Material)
       end
+
+    elseif kind == 4 and typeof(r1) == "CFrame" then
+      if not far.activeChr or os.clock() > far.spoofExp or far.activeChr.Parent == nil then return nil end
+      local myHrp = F.getHRP(S.player)
+      local tRoot = getCharRoot(far.activeChr)
+      if not myHrp or not tRoot then return nil end
+      local sp = computeClosePos(myHrp.Position, tRoot.Position)
+      if not sp then return nil end
+      return (r1 - r1.Position) + (sp + (r1.Position - tRoot.Position))
     end
     return nil
   end
@@ -1037,7 +1333,7 @@ pcall(function()
   if not ncCtl.installed then
     local oldNc
     oldNc = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
-      if not ncCtl.alive or not ncCtl.active or checkcaller() then
+      if not ncCtl.alive or not ncCtl.active or far.inNc or checkcaller() then
         return oldNc(self, ...)
       end
       local k = NC_KINDS[getnamecallmethod()]
@@ -1046,19 +1342,34 @@ pcall(function()
       end
       if k == 1 then
         local origRes = oldNc(self, ...)
+        far.inNc = true
         local ok, rep = pcall(ncCtl.post, 1, self, origRes, nil, nil, nil, select("#", ...), ...)
+        far.inNc = false
         if ok and rep ~= nil then return rep end
         return origRes
       elseif k == 2 then
         local origDist = oldNc(self, ...)
+        far.inNc = true
         local ok, rep = pcall(ncCtl.post, 2, self, origDist, nil, nil, nil, select("#", ...), ...)
+        far.inNc = false
         if ok and type(rep) == "number" then return rep end
         return origDist
-      else
+      elseif k == 3 then
         local p1, p2, p3, p4 = oldNc(self, ...)
+        far.inNc = true
         local ok, h1, h2, h3, h4 = pcall(ncCtl.post, 3, self, p1, p2, p3, p4, select("#", ...), ...)
+        far.inNc = false
         if ok and h1 ~= nil then return h1, h2, h3, h4 end
         return p1, p2, p3, p4
+      else
+        local origCF = oldNc(self, ...)
+        if far.activeChr and (self == far.activeChr or far.spoofParts[self] ~= nil) then
+          far.inNc = true
+          local ok, rep = pcall(ncCtl.post, 4, self, origCF)
+          far.inNc = false
+          if ok and typeof(rep) == "CFrame" then return rep end
+        end
+        return origCF
       end
     end))
     ncCtl.installed = true
@@ -1083,7 +1394,8 @@ end
 F.setFarClickState = function(state, silent)
   local want = (state == true)
   S.farClickEnabled = want
-  if env.__nc_farclick_v5 then env.__nc_farclick_v5.active = want end
+  if env.__nc_farclick_v6 then env.__nc_farclick_v6.active = want end
+  if env.__idx_farclick_v6 then env.__idx_farclick_v6.active = want end
   syncFarBtn()
   if want then
     rebuildFarChars()
@@ -1094,8 +1406,7 @@ F.setFarClickState = function(state, silent)
     if not silent and F.Notify then F.Notify("Far Click ON", "Bisa klik pop-up / interaksi pemain dari jarak jauh!", 2.2) end
   else
     table.clear(pendingTaps)
-    far.pinPos, far.pinExp = nil, 0
-    clearFarConns(); restoreFarProps(); syncPotatoQuery()
+    clearFarSpoof(); clearFarConns(); restoreFarProps(); syncPotatoQuery()
     if not silent and F.Notify then F.Notify("Far Click OFF", "Jarak klik pemain kembali normal.", 2) end
   end
 end
@@ -1359,15 +1670,15 @@ if S.farClickEnabled then F.setFarClickState(true, true) end
 
 track({
   Disconnect = function()
-    if env.__nc_farclick_v5 then
-      env.__nc_farclick_v5.alive = false
-      env.__nc_farclick_v5.active = false
-      env.__nc_farclick_v5.post = nil
+    if env.__nc_farclick_v6 then
+      env.__nc_farclick_v6.alive, env.__nc_farclick_v6.active, env.__nc_farclick_v6.post = false, false, nil
+    end
+    if env.__idx_farclick_v6 then
+      env.__idx_farclick_v6.alive, env.__idx_farclick_v6.active, env.__idx_farclick_v6.handle = false, false, nil
     end
     S.farClickEnabled = false
     table.clear(pendingTaps)
-    far.pinPos, far.pinExp = nil, 0
-    clearFarConns(); restoreFarProps()
+    clearFarSpoof(); clearFarConns(); restoreFarProps()
     for uid, list in pairs(st.charConns) do
       for i = 1, #list do pcall(function() list[i]:Disconnect() end) end
       st.charConns[uid] = nil
