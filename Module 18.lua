@@ -9,7 +9,11 @@ local miscPage = UI.miscPage or F.registerTab("MISC", 486)
 UI.miscPage = miscPage
 miscPage.CanvasSize = UDim2.new(0, 0, 0, 486)
 
-if S.farClickEnabled == nil then S.farClickEnabled = false end
+S.fpsBoosted = false
+S.instantEnabled = true
+S.farClickEnabled = true
+S.infZoomEnabled = true
+S.antiVoidEnabled = true
 if S.antiAFK == nil then S.antiAFK = true end
 if not S.adminGuardMode then S.adminGuardMode = "Notify" end
 
@@ -36,7 +40,7 @@ local function createHalfButton(label, xScale, yPos, bgColor)
     return b
 end
 
--- 1. Chat Filter Box
+-- 1. Chat Filter Box (Default: OFF)
 local chatSpyBtn = F.createButton(miscPage, F.formatToggleText("💬 Chat Filter Box", S.chatSpyVisible == true), 8)
 UI.chatSpyBtn = chatSpyBtn
 
@@ -71,7 +75,7 @@ chatSpyBtn.MouseButton1Click:Connect(function()
     syncChatSpyBtn()
 end)
 
--- 2. ESP Player
+-- 2. ESP Player (Default: OFF)
 local espBtn = F.createButton(miscPage, F.formatToggleText("👁️ ESP Player", S.espEnabled == true), 42)
 UI.espBtn = espBtn
 
@@ -89,7 +93,7 @@ espBtn.MouseButton1Click:Connect(function()
     espBtn.Text = F.formatToggleText("👁️ ESP Player", S.espEnabled == true)
 end)
 
--- 3. Fullbright & No Fog
+-- 3. Fullbright & No Fog (Default: OFF)
 local fullbrightBtn = F.createButton(miscPage, F.formatToggleText("☀️ Fullbright & No Fog", S.fullbrightEnabled == true), 76)
 UI.fullbrightBtn = fullbrightBtn
 
@@ -158,19 +162,20 @@ fullbrightBtn.MouseButton1Click:Connect(function()
     setFullbrightState(not S.fullbrightEnabled, false)
 end)
 
--- 4. Boost FPS (Potato)
-local fpsBtn = F.createButton(miscPage, F.formatToggleText("🥔 Boost FPS (Potato)", S.fpsBoosted == true), 110)
+-- 4. Boost FPS (Potato) (Default: OFF)
+local fpsBtn = F.createButton(miscPage, F.formatToggleText("🥔 Boost FPS (Potato)", false), 110)
 UI.fpsBtn = fpsBtn
 
 fpsBtn.MouseButton1Click:Connect(function()
     if F.togglePotatoFps then
-        F.togglePotatoFps(false)
+        F.togglePotatoFps()
     end
 end)
 
--- 5. Instant Interact
+-- 5. Instant Interact (Default: ON)
 local origPromptHold = setmetatable({}, { __mode = "k" })
-local instantBtn = F.createButton(miscPage, F.formatToggleText("⚡ Instant Interact", S.instantEnabled == true), 144)
+local promptScanToken = 0
+local instantBtn = F.createButton(miscPage, F.formatToggleText("⚡ Instant Interact", true), 144)
 UI.instantBtn = instantBtn
 
 local function applyInstantToPrompt(prompt)
@@ -192,6 +197,34 @@ local function restorePromptDurations()
     table.clear(origPromptHold)
 end
 
+local function setInstantState(state)
+    local want = (state == true)
+    S.instantEnabled = want
+    promptScanToken = promptScanToken + 1
+    local myToken = promptScanToken
+    if instantBtn and instantBtn.Parent then
+        instantBtn.Text = F.formatToggleText("⚡ Instant Interact", want)
+    end
+    if want then
+        task.spawn(function()
+            local list = Svc.Workspace:GetDescendants()
+            for idx = 1, #list do
+                if Hub.Alive == false or not S.instantEnabled or myToken ~= promptScanToken then return end
+                local inst = list[idx]
+                if inst and inst.ClassName == "ProximityPrompt" then
+                    applyInstantToPrompt(inst)
+                end
+                if idx % 1200 == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    else
+        restorePromptDurations()
+    end
+end
+F.setInstantState = setInstantState
+
 track(Svc.ProximityPromptService.PromptShown:Connect(function(prompt)
     if S.instantEnabled then applyInstantToPrompt(prompt) end
 end))
@@ -212,15 +245,14 @@ track(Svc.ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
 end))
 
 instantBtn.MouseButton1Click:Connect(function()
-    S.instantEnabled = not S.instantEnabled
-    instantBtn.Text = F.formatToggleText("⚡ Instant Interact", S.instantEnabled)
-    if not S.instantEnabled then
-        restorePromptDurations()
-    end
+    setInstantState(not S.instantEnabled)
 end)
 
--- 6. Far Click
-local farClickBtn = F.createButton(miscPage, F.formatToggleText("Far Click", S.farClickEnabled == true), 178)
+setInstantState(true)
+
+-- 6. Far Click (Default: ON)
+local FAR_CLICK_LABEL = "🖱️ Far Click"
+local farClickBtn = F.createButton(miscPage, F.formatToggleText(FAR_CLICK_LABEL, true), 178)
 UI.farClickBtn = farClickBtn
 
 farClickBtn.MouseButton1Click:Connect(function()
@@ -228,36 +260,37 @@ farClickBtn.MouseButton1Click:Connect(function()
         F.toggleFarClick()
     else
         S.farClickEnabled = not S.farClickEnabled
-        farClickBtn.Text = F.formatToggleText("Far Click", S.farClickEnabled)
+        farClickBtn.Text = F.formatToggleText(FAR_CLICK_LABEL, S.farClickEnabled)
     end
 end)
 
--- 7. Infinite Zoom
-local infZoomBtn = F.createButton(miscPage, F.formatToggleText("🔭 Infinite Zoom", S.infZoomEnabled == true), 212)
+if F.setFarClickState then
+    F.setFarClickState(true, true)
+end
+
+-- 7. Infinite Zoom (Default: ON)
+local infZoomBtn = F.createButton(miscPage, F.formatToggleText("🔭 Infinite Zoom", true), 212)
 UI.infZoomBtn = infZoomBtn
 
-local lockingZoom = false
-track(S.player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(function()
-    if lockingZoom or Hub.Alive == false then return end
-    if S.infZoomEnabled then
-        if S.player.CameraMaxZoomDistance < 100000 then
-            lockingZoom = true
-            pcall(function() S.player.CameraMaxZoomDistance = 100000 end)
-            lockingZoom = false
-        end
-    elseif S.player.CameraMaxZoomDistance > 0 then
-        S.defaultMaxZoom = S.player.CameraMaxZoomDistance
-    end
-end))
+if not S.defaultMaxZoom or S.defaultMaxZoom <= 0 or S.defaultMaxZoom >= 99999 then
+    local curMax = S.player.CameraMaxZoomDistance
+    S.defaultMaxZoom = (curMax > 0 and curMax < 99999) and curMax or 128
+end
 
-infZoomBtn.MouseButton1Click:Connect(function()
-    S.infZoomEnabled = not S.infZoomEnabled
-    infZoomBtn.Text = F.formatToggleText("🔭 Infinite Zoom", S.infZoomEnabled)
+local lockingZoom = false
+
+local function setInfZoomState(state)
+    local want = (state == true)
+    S.infZoomEnabled = want
+    if infZoomBtn and infZoomBtn.Parent then
+        infZoomBtn.Text = F.formatToggleText("🔭 Infinite Zoom", want)
+    end
     lockingZoom = true
     pcall(function()
-        if S.infZoomEnabled then
-            if S.player.CameraMaxZoomDistance < 99999 then
-                S.defaultMaxZoom = S.player.CameraMaxZoomDistance
+        if want then
+            local curMax = S.player.CameraMaxZoomDistance
+            if curMax > 0 and curMax < 99999 then
+                S.defaultMaxZoom = curMax
             end
             S.player.CameraMaxZoomDistance = 100000
         else
@@ -265,24 +298,62 @@ infZoomBtn.MouseButton1Click:Connect(function()
         end
     end)
     lockingZoom = false
+end
+F.setInfZoomState = setInfZoomState
+
+track(S.player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(function()
+    if lockingZoom or Hub.Alive == false then return end
+    local curMax = S.player.CameraMaxZoomDistance
+    if S.infZoomEnabled then
+        if curMax > 0 and curMax < 99999 then
+            S.defaultMaxZoom = curMax
+        end
+        if curMax < 100000 then
+            lockingZoom = true
+            pcall(function() S.player.CameraMaxZoomDistance = 100000 end)
+            lockingZoom = false
+        end
+    elseif curMax > 0 and curMax < 99999 then
+        S.defaultMaxZoom = curMax
+    end
+end))
+
+infZoomBtn.MouseButton1Click:Connect(function()
+    setInfZoomState(not S.infZoomEnabled)
 end)
 
--- 8. Anti-Void
-local antiVoidBtn = F.createButton(miscPage, F.formatToggleText("🛡️ Anti-Void", S.antiVoidEnabled == true), 246)
+setInfZoomState(true)
+
+-- 8. Anti-Void (Default: ON)
+local antiVoidBtn = F.createButton(miscPage, F.formatToggleText("🛡️ Anti-Void", true), 246)
 UI.antiVoidBtn = antiVoidBtn
 
-antiVoidBtn.MouseButton1Click:Connect(function()
-    S.antiVoidEnabled = not S.antiVoidEnabled
-    antiVoidBtn.Text = F.formatToggleText("🛡️ Anti-Void", S.antiVoidEnabled)
-    if S.antiVoidEnabled then
+local function setAntiVoidState(state)
+    local want = (state == true)
+    S.antiVoidEnabled = want
+    if antiVoidBtn and antiVoidBtn.Parent then
+        antiVoidBtn.Text = F.formatToggleText("🛡️ Anti-Void", want)
+    end
+    if want then
         local myHrp = F.getHRP(S.player)
-        if myHrp and S.hum and S.hum.FloorMaterial ~= Enum.Material.Air then
-            S.lastSafePosition = myHrp.CFrame
+        local curHum = (S.player.Character and S.player.Character:FindFirstChildOfClass("Humanoid")) or S.hum
+        if myHrp then
+            local voidFloor = (tonumber(Svc.Workspace.FallenPartsDestroyHeight) or -500) + 80
+            if (curHum and curHum.FloorMaterial ~= Enum.Material.Air) or (not S.lastSafePosition and myHrp.Position.Y > voidFloor) then
+                S.lastSafePosition = myHrp.CFrame
+            end
         end
     end
+end
+F.setAntiVoidState = setAntiVoidState
+
+antiVoidBtn.MouseButton1Click:Connect(function()
+    setAntiVoidState(not S.antiVoidEnabled)
 end)
 
--- 9. Anti-AFK
+setAntiVoidState(true)
+
+-- 9. Anti-AFK (Default: ON)
 local antiAfkBtn = F.createButton(miscPage, F.formatToggleText("💤 Anti-AFK", S.antiAFK ~= false), 280)
 UI.antiAfkBtn = antiAfkBtn
 
@@ -299,7 +370,7 @@ antiAfkBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- 10. Admin Guard
+-- 10. Admin Guard (Default: Notify)
 local GUARD_MODES = { "Notify", "Auto-Hop", "OFF" }
 local adminGuardBtn = F.createButton(miscPage, "🚨 Admin Guard: " .. tostring(S.adminGuardMode), 314)
 UI.adminGuardBtn = adminGuardBtn
@@ -429,6 +500,7 @@ local unloadingNow = false
 local function triggerPanicUnload()
     if unloadingNow or not Hub.Alive then return end
     unloadingNow = true
+    promptScanToken = promptScanToken + 1
     if S.farClickEnabled and F.setFarClickState then
         pcall(F.setFarClickState, false, true)
     end
@@ -450,8 +522,13 @@ end))
 
 track({
     Disconnect = function()
+        promptScanToken = promptScanToken + 1
         restorePromptDurations()
     end
 })
+
+if F.Notify then
+    F.Notify("DiL HUB", "Fully Loaded!", 2.5)
+end
 
 return true
