@@ -5,6 +5,8 @@ if not Hub then return end
 local Svc, S, UI, F = Hub.Services, Hub.State, Hub.UI, Hub.Funcs
 local track = F.TrackConn or function(c) return c end
 
+if S.farClickEnabled == nil then S.farClickEnabled = false end
+
 local function getOptService(name)
     local ok, svc = pcall(function()
         local raw = game:GetService(name)
@@ -21,6 +23,8 @@ local getHiddenProp = (type(gethiddenproperty) == "function" and gethiddenproper
     or (type(get_hidden_prop) == "function" and get_hidden_prop) or nil
 local setHiddenProp = (type(sethiddenproperty) == "function" and sethiddenproperty)
     or (type(set_hidden_prop) == "function" and set_hidden_prop) or nil
+local fireClickDet = (type(fireclickdetector) == "function" and fireclickdetector) or nil
+local fireProxPrompt = (type(fireproximityprompt) == "function" and fireproximityprompt) or nil
 
 local function getPropSafe(inst, prop)
     if not inst then return false, nil end
@@ -259,7 +263,7 @@ local fpsState = {
     busy = false, zoneSweeping = false, streamWorkerActive = false,
     purgedCount = 0, foliagePurged = 0, accPurged = 0,
     lastSweepPos = nil, savedEngine = nil,
-    streamQueue = {}, detachedMatVariants = {}, charConns = {},
+    streamQueue = {}, detachedMatVariants = {}, charConns = {}, farCharConns = {},
     queuedSet = setmetatable({}, { __mode = "k" }),
     processedSet = setmetatable({}, { __mode = "k" }),
     purgedSet = setmetatable({}, { __mode = "k" }),
@@ -270,12 +274,72 @@ local fpsState = {
     origSounds = setmetatable({}, { __mode = "k" }),
     origHumanoids = setmetatable({}, { __mode = "k" }),
     origGuis = setmetatable({}, { __mode = "k" }),
-    origVideos = setmetatable({}, { __mode = "k" })
+    origVideos = setmetatable({}, { __mode = "k" }),
+    origClickDets = setmetatable({}, { __mode = "k" })
 }
+
+local FAR_CLICK_DIST = 10000
+local FAR_RAY_DIST = 5000
 
 local function syncFpsButtonVisual()
     if UI.fpsBtn and UI.fpsBtn.Parent and F.formatToggleText then
         UI.fpsBtn.Text = F.formatToggleText("🥔 Boost FPS (Potato)", S.fpsBoosted == true)
+    end
+end
+
+local function syncFarClickButtonVisual()
+    if UI.farClickBtn and UI.farClickBtn.Parent and F.formatToggleText then
+        UI.farClickBtn.Text = F.formatToggleText("Far Click", S.farClickEnabled == true)
+    end
+end
+
+local function expandClickDetectorRange(cd)
+    if not cd or not cd:IsA("ClickDetector") then return end
+    if fpsState.origClickDets[cd] == nil then
+        fpsState.origClickDets[cd] = cd.MaxActivationDistance
+    end
+    pcall(function() cd.MaxActivationDistance = FAR_CLICK_DIST end)
+end
+
+local function restoreAllClickDetectors()
+    for cd, origDist in pairs(fpsState.origClickDets) do
+        if cd and cd.Parent ~= nil then
+            pcall(function() cd.MaxActivationDistance = origDist end)
+        end
+    end
+    table.clear(fpsState.origClickDets)
+end
+
+local function attachFarClickToCharacter(chr)
+    if not chr or not S.farClickEnabled or (S.player and chr == S.player.Character) then return end
+    for _, desc in ipairs(chr:GetDescendants()) do
+        if desc:IsA("ClickDetector") then
+            expandClickDetectorRange(desc)
+        elseif S.fpsBoosted and BASE_PART[desc.ClassName] then
+            local orig = fpsState.origParts[desc]
+            local wantQ = (orig and orig.CanQuery ~= nil) and orig.CanQuery or true
+            pcall(function() desc.CanQuery = wantQ end)
+        end
+    end
+    if fpsState.farCharConns[chr] then
+        pcall(function() fpsState.farCharConns[chr]:Disconnect() end)
+    end
+    fpsState.farCharConns[chr] = chr.DescendantAdded:Connect(function(desc)
+        if not S.farClickEnabled or Hub.Alive == false then return end
+        if desc:IsA("ClickDetector") then
+            expandClickDetectorRange(desc)
+        elseif S.fpsBoosted and BASE_PART[desc.ClassName] then
+            local orig = fpsState.origParts[desc]
+            local wantQ = (orig and orig.CanQuery ~= nil) and orig.CanQuery or true
+            pcall(function() desc.CanQuery = wantQ end)
+        end
+    end)
+end
+
+local function clearFarCharConns()
+    for chr, conn in pairs(fpsState.farCharConns) do
+        pcall(function() conn:Disconnect() end)
+        fpsState.farCharConns[chr] = nil
     end
 end
 
@@ -297,9 +361,10 @@ local function simplifyPartVisuals(part, mode, chrModel)
         if rec.CanCollide == nil then
             rec.CanCollide, rec.CanTouch, rec.CanQuery = part.CanCollide, part.CanTouch, part.CanQuery
         end
+        local keepQuery = S.farClickEnabled and ((rec.CanQuery ~= nil) and rec.CanQuery or true) or false
         pcall(function()
-            part.CanCollide, part.CanTouch, part.CanQuery = false, false, false
-            if chrModel and fpsState.culledChars[chrModel] and part.Name ~= "HumanoidRootPart" then
+            part.CanCollide, part.CanTouch, part.CanQuery = false, false, keepQuery
+            if not S.farClickEnabled and chrModel and fpsState.culledChars[chrModel] and part.Name ~= "HumanoidRootPart" then
                 part.LocalTransparencyModifier = 1
             end
         end)
@@ -513,7 +578,10 @@ local function updateCrowdDistanceCull()
             local hrp = chr:FindFirstChild("HumanoidRootPart") or chr:FindFirstChild("Head")
             local isFr = (S.friendCache and S.friendCache[uid] == true)
             local limit = fpsState.culledChars[chr] and (isFr and 242 or 102) or (isFr and 260 or 115)
-            local wantCull = not (specUid and uid == specUid) and hrp ~= nil and ((hrp.Position - refPos).Magnitude > limit)
+            local wantCull = not S.farClickEnabled
+                and not (specUid and uid == specUid)
+                and hrp ~= nil
+                and ((hrp.Position - refPos).Magnitude > limit)
             if (fpsState.culledChars[chr] == true) ~= wantCull then
                 fpsState.culledChars[chr] = wantCull and true or nil
                 local modVal = wantCull and 1 or 0
@@ -532,7 +600,13 @@ local function bindOtherPlayerTracker(p)
     local conns = {}
     fpsState.charConns[p.UserId] = conns
     conns[1] = p.CharacterAdded:Connect(function(newChr)
-        if not S.fpsBoosted or Hub.Alive == false then return end
+        if Hub.Alive == false then return end
+        if S.farClickEnabled then
+            task.delay(0.2, function()
+                if Hub.Alive ~= false and S.farClickEnabled then attachFarClickToCharacter(newChr) end
+            end)
+        end
+        if not S.fpsBoosted then return end
         for _, d in ipairs({ 0.25, 1.5 }) do
             task.delay(d, function()
                 if Hub.Alive ~= false and S.fpsBoosted then
@@ -543,7 +617,9 @@ local function bindOtherPlayerTracker(p)
     end)
     pcall(function()
         conns[2] = p.CharacterAppearanceLoaded:Connect(function(appChr)
-            if Hub.Alive ~= false and S.fpsBoosted then task.defer(stripOtherCharacterAssets, appChr, true) end
+            if Hub.Alive == false then return end
+            if S.fpsBoosted then task.defer(stripOtherCharacterAssets, appChr, true) end
+            if S.farClickEnabled then task.defer(attachFarClickToCharacter, appChr) end
         end)
     end)
 end
@@ -551,15 +627,231 @@ end
 for _, p in ipairs(Svc.Players:GetPlayers()) do bindOtherPlayerTracker(p) end
 track(Svc.Players.PlayerAdded:Connect(function(p)
     bindOtherPlayerTracker(p)
-    if S.fpsBoosted and isOtherServerPlayer(p) and p.Character then task.defer(stripOtherCharacterAssets, p.Character, true) end
+    if isOtherServerPlayer(p) and p.Character then
+        if S.fpsBoosted then task.defer(stripOtherCharacterAssets, p.Character, true) end
+        if S.farClickEnabled then task.defer(attachFarClickToCharacter, p.Character) end
+    end
 end))
 track(Svc.Players.PlayerRemoving:Connect(function(p)
+    if p and p.Character and fpsState.farCharConns[p.Character] then
+        pcall(function() fpsState.farCharConns[p.Character]:Disconnect() end)
+        fpsState.farCharConns[p.Character] = nil
+    end
     local list = p and fpsState.charConns[p.UserId]
     if list then
         for i = 1, #list do pcall(function() list[i]:Disconnect() end) end
         fpsState.charConns[p.UserId] = nil
     end
 end))
+
+local function isScreenPointInsideHubUi(posVec)
+    for _, frame in pairs({ UI.mainFrame, UI.inspectWindow, UI.chatWindow, UI.minIcon }) do
+        if frame and frame.Parent and frame.Visible then
+            local ap, as = frame.AbsolutePosition, frame.AbsoluteSize
+            if posVec.X >= ap.X and posVec.X <= (ap.X + as.X) and posVec.Y >= ap.Y and posVec.Y <= (ap.Y + as.Y) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function findOtherPlayerCharacterFromPart(inst)
+    local curr = inst
+    while curr and curr ~= Svc.Workspace do
+        if curr.ClassName == "Model" then
+            local plr = Svc.Players:GetPlayerFromCharacter(curr)
+            if plr and isOtherServerPlayer(plr) then
+                return plr, curr
+            end
+        end
+        curr = curr.Parent
+    end
+    return nil, nil
+end
+
+local function resolveCharacterClickDetector(chr, hitPart)
+    local curr = hitPart
+    while curr and curr ~= chr and curr ~= Svc.Workspace do
+        local cd = curr:FindFirstChildOfClass("ClickDetector")
+        if cd then return cd end
+        curr = curr.Parent
+    end
+    return chr:FindFirstChildOfClass("ClickDetector") or chr:FindFirstChildWhichIsA("ClickDetector", true)
+end
+
+local function resolveCharacterProximityPrompt(chr, hitPart)
+    local curr = hitPart
+    while curr and curr ~= chr and curr ~= Svc.Workspace do
+        local pp = curr:FindFirstChildOfClass("ProximityPrompt")
+        if pp and pp.Enabled then return pp end
+        curr = curr.Parent
+    end
+    for _, desc in ipairs(chr:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") and desc.Enabled then
+            return desc
+        end
+    end
+    return nil
+end
+
+local function handleFarClickScreenTap(screenPos)
+    if not S.farClickEnabled or S.clickTpEnabled or Hub.Alive == false then return end
+    if Svc.UIS:GetFocusedTextBox() or isScreenPointInsideHubUi(screenPos) then return end
+
+    local cam = Svc.Workspace.CurrentCamera or S.camera
+    if not cam then return end
+
+    local unitRay = cam:ScreenPointToRay(screenPos.X, screenPos.Y)
+    local excludeList = {}
+    if S.player and S.player.Character then
+        excludeList[1] = S.player.Character
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+
+    local hitChr, hitPart, piercedBarrier = nil, nil, false
+    for _ = 1, 8 do
+        params.FilterDescendantsInstances = excludeList
+        local res = Svc.Workspace:Raycast(unitRay.Origin, unitRay.Direction * FAR_RAY_DIST, params)
+        if not res or not res.Instance then break end
+
+        local inst = res.Instance
+        local pFound, cFound = findOtherPlayerCharacterFromPart(inst)
+        if pFound and cFound then
+            local isOversizedGhost = inst.Transparency >= 0.95
+                and math.max(inst.Size.X, inst.Size.Y, inst.Size.Z) > 6
+            if not isOversizedGhost then
+                hitChr, hitPart = cFound, inst
+                break
+            end
+            piercedBarrier = true
+            excludeList[#excludeList + 1] = inst
+        elseif not inst.CanCollide or inst.Transparency >= 0.15 then
+            piercedBarrier = true
+            excludeList[#excludeList + 1] = inst
+        else
+            break
+        end
+    end
+
+    if not hitChr or not hitPart then return end
+
+    local cd = resolveCharacterClickDetector(hitChr, hitPart)
+    if cd then
+        expandClickDetectorRange(cd)
+        local nativeReached = false
+        if not piercedBarrier then
+            pcall(function()
+                local mouse = S.player:GetMouse()
+                local mTarget = mouse and mouse.Target or nil
+                local camDist = (hitPart.Position - unitRay.Origin).Magnitude
+                if mTarget and mTarget:IsDescendantOf(hitChr) and camDist < 950 then
+                    nativeReached = true
+                end
+            end)
+        end
+        if not nativeReached and fireClickDet then
+            pcall(fireClickDet, cd)
+        end
+        return
+    end
+
+    local pp = resolveCharacterProximityPrompt(hitChr, hitPart)
+    if pp and fireProxPrompt then
+        local myHrp = F.getHRP(S.player)
+        local charDist = myHrp and (hitPart.Position - myHrp.Position).Magnitude or FAR_RAY_DIST
+        if piercedBarrier or charDist > pp.MaxActivationDistance then
+            local origDist, origLos = pp.MaxActivationDistance, pp.RequiresLineOfSight
+            pcall(function()
+                pp.MaxActivationDistance = FAR_CLICK_DIST
+                pp.RequiresLineOfSight = false
+            end)
+            pcall(fireProxPrompt, pp)
+            task.delay(0.12, function()
+                if pp and pp.Parent ~= nil then
+                    pcall(function()
+                        pp.MaxActivationDistance = origDist
+                        pp.RequiresLineOfSight = origLos
+                    end)
+                end
+            end)
+        end
+    end
+end
+
+local pendingFarPointers = setmetatable({}, { __mode = "k" })
+
+track(Svc.UIS.InputBegan:Connect(function(input, gpe)
+    if not S.farClickEnabled or gpe then return end
+    local ut = input.UserInputType
+    if ut == Enum.UserInputType.MouseButton1 or ut == Enum.UserInputType.Touch then
+        pendingFarPointers[input] = {
+            pos = Vector2.new(input.Position.X, input.Position.Y),
+            t = os.clock()
+        }
+    end
+end))
+
+track(Svc.UIS.InputEnded:Connect(function(input)
+    local rec = pendingFarPointers[input]
+    if not rec then return end
+    pendingFarPointers[input] = nil
+    if not S.farClickEnabled then return end
+    local endPos = Vector2.new(input.Position.X, input.Position.Y)
+    if (endPos - rec.pos).Magnitude <= 12 and (os.clock() - rec.t) <= 0.35 then
+        handleFarClickScreenTap(endPos)
+    end
+end))
+
+local function syncOtherPlayersQueryForPotato()
+    if not S.fpsBoosted then return end
+    for _, p in ipairs(Svc.Players:GetPlayers()) do
+        if isOtherServerPlayer(p) and p.Character then
+            for _, desc in ipairs(p.Character:GetDescendants()) do
+                if BASE_PART[desc.ClassName] then
+                    local orig = fpsState.origParts[desc]
+                    local wantQ = S.farClickEnabled and ((orig and orig.CanQuery ~= nil) and orig.CanQuery or true) or false
+                    pcall(function() desc.CanQuery = wantQ end)
+                end
+            end
+        end
+    end
+    pcall(updateCrowdDistanceCull)
+end
+
+F.setFarClickState = function(state, silent)
+    local want = (state == true)
+    S.farClickEnabled = want
+    syncFarClickButtonVisual()
+
+    if want then
+        for _, p in ipairs(Svc.Players:GetPlayers()) do
+            if isOtherServerPlayer(p) then
+                bindOtherPlayerTracker(p)
+                if p.Character then attachFarClickToCharacter(p.Character) end
+            end
+        end
+        syncOtherPlayersQueryForPotato()
+        if not silent and F.Notify then
+            F.Notify("Far Click ON", "Bisa klik pop-up / interaksi pemain dari jarak jauh!", 2.2)
+        end
+    else
+        table.clear(pendingFarPointers)
+        clearFarCharConns()
+        restoreAllClickDetectors()
+        syncOtherPlayersQueryForPotato()
+        if not silent and F.Notify then
+            F.Notify("Far Click OFF", "Jarak klik pemain kembali normal.", 2)
+        end
+    end
+end
+
+F.toggleFarClick = function()
+    F.setFarClickState(not S.farClickEnabled, false)
+end
 
 local lockingLighting = false
 local function enforcePotatoLightingProps()
@@ -951,6 +1243,12 @@ end
 
 track({
     Disconnect = function()
+        if S.farClickEnabled then
+            S.farClickEnabled = false
+            table.clear(pendingFarPointers)
+            clearFarCharConns()
+            restoreAllClickDetectors()
+        end
         for uid, list in pairs(fpsState.charConns) do
             for i = 1, #list do pcall(function() list[i]:Disconnect() end) end
             fpsState.charConns[uid] = nil
