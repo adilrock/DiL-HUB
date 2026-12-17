@@ -12,7 +12,7 @@ for _, hk in ipairs({
   "__nc_spoof_v4", "__nc_farclick_v5", "__nc_farclick_v6", "__idx_farclick_v6",
   "__nc_farclick_v7", "__idx_farclick_v7", "__nc_farclick_v8", "__idx_farclick_v8",
   "__nc_farclick_v81", "__idx_farclick_v81", "__nc_farclick_v82", "__idx_farclick_v82",
-  "__nc_farclick_v83", "__idx_farclick_v83"
+  "__nc_farclick_v83", "__idx_farclick_v83", "__nc_farclick_v84", "__idx_farclick_v84"
 }) do
   if type(env[hk]) == "table" then
     env[hk].alive = false
@@ -1121,21 +1121,28 @@ end
 
 local function getActivePointerCoord()
   local now = os.clock()
-  if far.liveRayCoord and (now - far.liveRayT) <= 0.08 then
-    return far.liveRayCoord.X, far.liveRayCoord.Y, far.liveRayVp
-  end
-  if far.lastCoord and (now - far.lastCoordT) <= 0.45 then
+  if far.lastCoord and (now - far.lastCoordT) <= 0.5 then
     return far.lastCoord.X, far.lastCoord.Y, far.lastCoordVp
   end
-  if plrMouse then
+  if not isTouchContext() then
+    if plrMouse then
+      local mx, my = rawGet(plrMouse, "X"), rawGet(plrMouse, "Y")
+      if type(mx) == "number" and type(my) == "number" and (mx > 0 or my > 0) then
+        return mx, my, false
+      end
+    end
+    local okL, ml = pcall(function() return Svc.UIS:GetMouseLocation() end)
+    if okL and typeof(ml) == "Vector2" and (ml.X > 0 or ml.Y > 0) then
+      return ml.X, ml.Y, true
+    end
+  elseif plrMouse and (now - far.lastCoordT) <= 1.2 then
     local mx, my = rawGet(plrMouse, "X"), rawGet(plrMouse, "Y")
     if type(mx) == "number" and type(my) == "number" and (mx > 0 or my > 0) then
       return mx, my, false
     end
   end
-  if not isTouchContext() then
-    local okL, ml = pcall(function() return Svc.UIS:GetMouseLocation() end)
-    if okL and typeof(ml) == "Vector2" then return ml.X, ml.Y, true end
+  if far.liveRayCoord and (now - far.liveRayT) <= 0.06 then
+    return far.liveRayCoord.X, far.liveRayCoord.Y, far.liveRayVp
   end
   return nil, nil, false
 end
@@ -1501,11 +1508,11 @@ pcall(function()
   if type(hookmetamethod) ~= "function" or type(checkcaller) ~= "function" then return end
   local wrapC = (type(newcclosure) == "function") and newcclosure or function(fn) return fn end
 
-  local idxCtl = env.__idx_farclick_v83 or {
+  local idxCtl = env.__idx_farclick_v84 or {
     installed = false, alive = false, active = false,
     handle = nil, state = nil, rawIdx = nil
   }
-  env.__idx_farclick_v83 = idxCtl
+  env.__idx_farclick_v84 = idxCtl
   idxCtl.state = far
 
   local function spoofPartVal(oldIdx, k, part, chr, realVal)
@@ -1619,11 +1626,11 @@ pcall(function()
   idxCtl.alive, idxCtl.active = true, (S.farClickEnabled == true)
 
   if type(getnamecallmethod) ~= "function" then return end
-  local ncCtl = env.__nc_farclick_v83 or {
+  local ncCtl = env.__nc_farclick_v84 or {
     installed = false, alive = false, active = false,
     post = nil, state = nil
   }
-  env.__nc_farclick_v83 = ncCtl
+  env.__nc_farclick_v84 = ncCtl
   ncCtl.state = far
 
   local function isClickOrCamRay(orig, dir)
@@ -1652,7 +1659,7 @@ pcall(function()
     if kind == 1 and (self == rawWs or self == Svc.Workspace) and typeof(a1) == "Vector3" and typeof(a2) == "Vector3" then
       local myHrp = F.getHRP(S.player)
       local myPos = myHrp and rawGet(myHrp, "Position") or nil
-      local holdDur = ((os.clock() - far.lastCoordT) <= 0.85 or (os.clock() - far.liveRayT) <= 0.2 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 5.0
+      local holdDur = ((os.clock() - far.lastCoordT) <= 0.85 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 4.5
 
       if r1 and r1.Instance then
         local _, oc = findCharFromInst(r1.Instance)
@@ -1719,7 +1726,7 @@ pcall(function()
     elseif kind == 3 and (self == rawWs or self == Svc.Workspace) and typeof(a1) == "Ray" then
       local myHrp = F.getHRP(S.player)
       local myPos = myHrp and rawGet(myHrp, "Position") or nil
-      local holdDur = ((os.clock() - far.lastCoordT) <= 0.85 or (os.clock() - far.liveRayT) <= 0.2 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 5.0
+      local holdDur = ((os.clock() - far.lastCoordT) <= 0.85 or Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) and 12.0 or 4.5
 
       if r1 then
         local _, oc = findCharFromInst(r1)
@@ -1765,7 +1772,7 @@ pcall(function()
       return (r1 - r1.Position) + (sp + (r1.Position - rPos))
 
     elseif kind == 7 and (self == rawUIS or self == Svc.UIS) and typeof(r1) == "Vector2" then
-      if isTouchContext() and far.lastCoord and (os.clock() - far.lastCoordT) <= 0.45 then
+      if isTouchContext() and far.lastCoord and (os.clock() - far.lastCoordT) <= 0.5 then
         if far.lastCoordVp then return far.lastCoord end
         local ins = Vector2.zero
         pcall(function() ins = Svc.GuiService:GetGuiInset() end)
@@ -1789,10 +1796,16 @@ pcall(function()
         local rx, ry = select(1, ...)
         if type(rx) == "number" and type(ry) == "number" then
           local cam = Svc.Workspace.CurrentCamera or S.camera
-          if self == cam then
-            f.liveRayCoord = Vector2.new(rx, ry)
-            f.liveRayVp = (k == 6)
-            f.liveRayT = os.clock()
+          if self == cam and not isIgnoredCaller() then
+            local vp = cam.ViewportSize
+            local isCenterCrosshair = vp and vp.X > 0 and vp.Y > 0
+              and math.abs(rx - (vp.X * 0.5)) <= 1.5
+              and math.abs(ry - (vp.Y * 0.5)) <= 1.5
+            if not isCenterCrosshair or Svc.UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+              f.liveRayCoord = Vector2.new(rx, ry)
+              f.liveRayVp = (k == 6)
+              f.liveRayT = os.clock()
+            end
           end
         end
         return origRay
@@ -1918,8 +1931,8 @@ F.setFarClickState = function(state, silent)
   local want = (state == true)
   S.farClickEnabled = want
   far.bootToken = far.bootToken + 1
-  if env.__nc_farclick_v83 and env.__nc_farclick_v83.state == far then env.__nc_farclick_v83.active = want end
-  if env.__idx_farclick_v83 and env.__idx_farclick_v83.state == far then env.__idx_farclick_v83.active = want end
+  if env.__nc_farclick_v84 and env.__nc_farclick_v84.state == far then env.__nc_farclick_v84.active = want end
+  if env.__idx_farclick_v84 and env.__idx_farclick_v84.state == far then env.__idx_farclick_v84.active = want end
   syncFarBtn()
   if want then
     startDeferredFarBoot(far.bootToken)
@@ -2193,13 +2206,13 @@ if S.farClickEnabled then F.setFarClickState(true, true) end
 track({
   Disconnect = function()
     far.bootToken = far.bootToken + 1
-    if env.__nc_farclick_v83 and env.__nc_farclick_v83.state == far then
-      env.__nc_farclick_v83.alive, env.__nc_farclick_v83.active = false, false
-      env.__nc_farclick_v83.post, env.__nc_farclick_v83.state = nil, nil
+    if env.__nc_farclick_v84 and env.__nc_farclick_v84.state == far then
+      env.__nc_farclick_v84.alive, env.__nc_farclick_v84.active = false, false
+      env.__nc_farclick_v84.post, env.__nc_farclick_v84.state = nil, nil
     end
-    if env.__idx_farclick_v83 and env.__idx_farclick_v83.state == far then
-      env.__idx_farclick_v83.alive, env.__idx_farclick_v83.active = false, false
-      env.__idx_farclick_v83.handle, env.__idx_farclick_v83.state = nil, nil
+    if env.__idx_farclick_v84 and env.__idx_farclick_v84.state == far then
+      env.__idx_farclick_v84.alive, env.__idx_farclick_v84.active = false, false
+      env.__idx_farclick_v84.handle, env.__idx_farclick_v84.state = nil, nil
     end
     S.farClickEnabled = false
     table.clear(pendingTaps)
