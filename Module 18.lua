@@ -187,7 +187,7 @@ local function setFullbrightState(state, silent)
       Svc.Lighting.Brightness = S.origLighting.Brightness
       Svc.Lighting.ClockTime = S.origLighting.ClockTime
       if S.origLighting.FogStart ~= nil then Svc.Lighting.FogStart = S.origLighting.FogStart end
-      Svc.Lighting.FogEnd = Svc.Lighting.FogEnd
+      Svc.Lighting.FogEnd = S.origLighting.FogEnd
       Svc.Lighting.OutdoorAmbient = S.origLighting.OutdoorAmbient
       if not S.fpsBoosted and S.origLighting.GlobalShadows ~= nil then
         Svc.Lighting.GlobalShadows = S.origLighting.GlobalShadows
@@ -443,7 +443,7 @@ adminGuardBtn.MouseButton1Click:Connect(function()
   end
 end)
 
--- 12. Respawn (In-Place) & Rejoin
+-- 12. Respawn (In-Place Void-Safe) & Rejoin
 local respawnBtn = createHalfButton("🔄 Respawn", 0.05, 382, THEME.CARD)
 local rejoinBtn = createHalfButton("🔁 Rejoin", 0.52, 382, THEME.PRIMARY)
 
@@ -453,7 +453,22 @@ local pendingRespawnUntil = 0
 local respawnToken = 0
 local respawnHoldConn = nil
 local lastKnownAliveCF = nil
+local lastKnownGroundedCF = nil
 local lastAliveTrackT = 0
+
+local function getSafeVoidFloor()
+  return (tonumber(Svc.Workspace.FallenPartsDestroyHeight) or -500) + 40
+end
+
+local function isAboveVoid(cf)
+  return typeof(cf) == "CFrame" and cf.Position.Y > getSafeVoidFloor()
+end
+
+local function isCustomCameraActive()
+  return (S.freecamEnabled == true)
+    or (S.spectatingPlayer ~= nil)
+    or (S.activeSpectateTarget ~= nil)
+end
 
 local function makeUprightCFrame(cf)
   local pos = cf.Position
@@ -474,29 +489,53 @@ end
 
 track(Svc.RunService.Heartbeat:Connect(function()
   local now = os.clock()
-  if (now - lastAliveTrackT) < 0.45 then return end
+  if (now - lastAliveTrackT) < 0.35 then return end
   lastAliveTrackT = now
   local chr = S.player and S.player.Character
   local hum = chr and chr:FindFirstChildOfClass("Humanoid")
   local hrp = chr and chr:FindFirstChild("HumanoidRootPart")
-  if hrp and hum and hum.Health > 0 then
-    lastKnownAliveCF = makeUprightCFrame(hrp.CFrame)
+  if not hrp or not hum or hum.Health <= 0 or hum:GetState() == Enum.HumanoidStateType.Dead then
+    return
+  end
+  local voidY = getSafeVoidFloor()
+  if hrp.Position.Y > voidY then
+    local upright = makeUprightCFrame(hrp.CFrame)
+    if hum.FloorMaterial ~= Enum.Material.Air then
+      lastKnownGroundedCF = upright
+      lastKnownAliveCF = upright
+    elseif hrp.AssemblyLinearVelocity.Y > -110 or S.airWalkEnabled or S.freecamEnabled or S.freezeEnabled then
+      lastKnownAliveCF = upright
+    end
   end
 end))
 
 local function captureCurrentCharacterCF()
   local chr = S.player and S.player.Character
+  local hum = chr and chr:FindFirstChildOfClass("Humanoid")
   local hrp = F.getHRP(S.player) or (chr and (chr:FindFirstChild("HumanoidRootPart") or chr.PrimaryPart))
-  if hrp then
-    return makeUprightCFrame(hrp.CFrame)
-  end
-  if chr then
-    local okP, piv = pcall(function() return chr:GetPivot() end)
-    if okP and typeof(piv) == "CFrame" then
-      return makeUprightCFrame(piv)
+  local voidY = getSafeVoidFloor()
+  local isAlive = (hum ~= nil) and (hum.Health > 0) and (hum:GetState() ~= Enum.HumanoidStateType.Dead)
+
+  if hrp and isAlive and hrp.Position.Y > voidY then
+    local fallingToVoid = (hrp.Position.Y <= (voidY + 45)) and (hrp.AssemblyLinearVelocity.Y < -90)
+    if not fallingToVoid then
+      return makeUprightCFrame(hrp.CFrame)
     end
   end
-  return lastKnownAliveCF or S.lastSafePosition
+
+  if isAboveVoid(lastKnownGroundedCF) and (not hrp or hrp.Position.Y <= (voidY + 45)) then
+    return makeUprightCFrame(lastKnownGroundedCF)
+  end
+  if isAboveVoid(lastKnownAliveCF) then
+    return makeUprightCFrame(lastKnownAliveCF)
+  end
+  if isAboveVoid(S.lastSafePosition) then
+    return makeUprightCFrame(S.lastSafePosition)
+  end
+  if hrp and isAboveVoid(hrp.CFrame) then
+    return makeUprightCFrame(hrp.CFrame)
+  end
+  return nil
 end
 
 track(S.player.CharacterAdded:Connect(function(newChr)
@@ -539,16 +578,20 @@ track(S.player.CharacterAdded:Connect(function(newChr)
         newChr:PivotTo(targetCF)
         newHrp.CFrame = targetCF
       end)
-      S.lastSafePosition = targetCF
+      if isAboveVoid(targetCF) then
+        S.lastSafePosition = targetCF
+      end
     end
 
     placeAtTarget()
     task.defer(function()
       if Hub.Alive ~= false and myTok == respawnToken and newHrp.Parent then
         placeAtTarget()
-        if targetCamCF and not S.freecamEnabled then
+        if targetCamCF and not isCustomCameraActive() then
           local cam = Svc.Workspace.CurrentCamera or S.camera
-          if cam then pcall(function() cam.CFrame = targetCamCF end) end
+          if cam and (not newHum or cam.CameraSubject == newHum) then
+            pcall(function() cam.CFrame = targetCamCF end)
+          end
         end
       end
     end)
@@ -562,7 +605,7 @@ track(S.player.CharacterAdded:Connect(function(newChr)
       end
 
       local elapsed = os.clock() - holdStart
-      if not camRestored and targetCamCF and not S.freecamEnabled then
+      if not camRestored and targetCamCF and not isCustomCameraActive() then
         local cam = Svc.Workspace.CurrentCamera or S.camera
         if cam and (not newHum or cam.CameraSubject == newHum) then
           camRestored = true
@@ -577,7 +620,9 @@ track(S.player.CharacterAdded:Connect(function(newChr)
           placeAtTarget()
         end
       else
-        S.lastSafePosition = makeUprightCFrame(newHrp.CFrame)
+        if isAboveVoid(newHrp.CFrame) then
+          S.lastSafePosition = makeUprightCFrame(newHrp.CFrame)
+        end
         clearRespawnHold()
       end
     end)
@@ -587,7 +632,7 @@ end))
 local function respawnInPlace()
   local targetCF = captureCurrentCharacterCF()
   if not targetCF then
-    if F.Notify then F.Notify("Respawn", "Karakter belum siap untuk di-respawn.", 2) end
+    if F.Notify then F.Notify("Respawn", "Posisi aman belum tersedia untuk Respawn di tempat.", 2) end
     return
   end
 
@@ -597,10 +642,12 @@ local function respawnInPlace()
 
   local cam = Svc.Workspace.CurrentCamera or S.camera
   pendingRespawnCF = targetCF
-  pendingRespawnCamCF = (not S.freecamEnabled and cam) and cam.CFrame or nil
+  pendingRespawnCamCF = (not isCustomCameraActive() and cam) and cam.CFrame or nil
   local waitBudget = (tonumber(Svc.Players.RespawnTime) or 5) + 10
   pendingRespawnUntil = os.clock() + math.max(waitBudget, 12)
-  S.lastSafePosition = targetCF
+  if isAboveVoid(targetCF) then
+    S.lastSafePosition = targetCF
+  end
 
   if Svc.Workspace.StreamingEnabled and S.player and S.player.RequestStreamAroundAsync then
     task.spawn(function()
@@ -613,7 +660,7 @@ local function respawnInPlace()
   end
 
   if F.Notify then
-    F.Notify("Respawn di Tempat", "Mereset karakter di titik posisi terakhir...", 2)
+    F.Notify("Respawn di Tempat", "Mereset karakter di titik posisi aman terakhir...", 2)
   end
 
   local chr = S.player and S.player.Character
@@ -1226,29 +1273,58 @@ do
   end)
 end
 
--- 15. Panic Unload [End]
+-- 15. Panic Unload [End] & Full Environment Teardown
 local panicBtn = F.createButton(miscPage, "⚠️ Panic Unload [End]", 480, THEME.DANGER)
 local unloadingNow = false
+local envRestored = false
 
-local function triggerPanicUnload()
-  if unloadingNow or not Hub.Alive then return end
-  unloadingNow = true
+local function restoreMiscEnvironment()
+  if envRestored then return end
+  envRestored = true
   pendingRespawnCF = nil
   pendingRespawnCamCF = nil
   respawnToken = respawnToken + 1
   clearRespawnHold()
+  if camTypeConn then
+    pcall(function() camTypeConn:Disconnect() end)
+    camTypeConn = nil
+  end
   if layoutReady and layoutDirty then
     saveToken = saveToken + 1
     flushPlaceLayoutNow()
   end
   layoutReady = false
+  saveToken = saveToken + 1
+  activeResizeLocks = 0
   if S.freecamEnabled and F.setFreecamState then
     pcall(F.setFreecamState, false)
   end
   if S.farClickEnabled and F.setFarClickState then
     pcall(F.setFarClickState, false, true)
   end
+  if S.fpsBoosted and F.restoreFpsBoost then
+    pcall(F.restoreFpsBoost)
+  end
+  if S.fullbrightEnabled then
+    pcall(setFullbrightState, false, true)
+  end
+  if S.infZoomEnabled then
+    pcall(setInfZoomState, false)
+  end
+  S.instantEnabled = false
+  S.antiVoidEnabled = false
+  if F.setAntiAfkState then
+    pcall(F.setAntiAfkState, false)
+  else
+    S.antiAFK = false
+  end
   restorePromptDurations()
+end
+
+local function triggerPanicUnload()
+  if unloadingNow or not Hub.Alive then return end
+  unloadingNow = true
+  restoreMiscEnvironment()
   if Hub.Cleanup then
     pcall(Hub.Cleanup)
   end
@@ -1266,18 +1342,7 @@ end))
 
 track({
   Disconnect = function()
-    pendingRespawnCF = nil
-    pendingRespawnCamCF = nil
-    respawnToken = respawnToken + 1
-    clearRespawnHold()
-    if camTypeConn then pcall(function() camTypeConn:Disconnect() end); camTypeConn = nil end
-    if layoutReady and layoutDirty then
-      flushPlaceLayoutNow()
-    end
-    layoutReady = false
-    saveToken = saveToken + 1
-    activeResizeLocks = 0
-    restorePromptDurations()
+    restoreMiscEnvironment()
   end
 })
 
